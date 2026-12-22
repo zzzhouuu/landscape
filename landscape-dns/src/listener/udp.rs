@@ -1,7 +1,10 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use tokio::net::UdpSocket;
 use tokio::sync::Semaphore;
+use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -11,7 +14,11 @@ use crate::listener::wire::RESPONSE_PAYLOAD_SIZE;
 use crate::listener::{is_unrecoverable_socket_error, spawn_tracked, wire};
 use crate::server::handler::DnsRequestHandler;
 
-const MAX_IN_FLIGHT: usize = 256;
+/// Per-flow cap on UDP queries waiting for an upstream. Queries answered
+/// locally or from the cache are not limited, so a slow upstream cannot block
+/// them.
+const MAX_UPSTREAM_QUERIES: usize = 256;
+const DROP_REPORT_INTERVAL: Duration = Duration::from_secs(10);
 const READ_BUFFER_SIZE: usize = RESPONSE_PAYLOAD_SIZE as usize;
 
 pub(crate) fn spawn_udp_listener(
@@ -35,7 +42,10 @@ async fn serve(
     tracker: TaskTracker,
 ) {
     let socket = Arc::new(socket);
-    let semaphore = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    let upstream_slots = Arc::new(Semaphore::new(MAX_UPSTREAM_QUERIES));
+    let dropped = Arc::new(AtomicU64::new(0));
+    let mut drop_report = tokio::time::interval(DROP_REPORT_INTERVAL);
+    drop_report.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut buffer = vec![0u8; READ_BUFFER_SIZE];
 
     loop {
@@ -51,20 +61,29 @@ async fn serve(
                     continue;
                 }
             },
+            _ = drop_report.tick() => {
+                let dropped = dropped.swap(0, Ordering::Relaxed);
+                if dropped > 0 {
+                    tracing::warn!(
+                        "[flow: {flow_id}]: dropped {dropped} udp queries, upstream has {MAX_UPSTREAM_QUERIES} pending"
+                    );
+                }
+                continue;
+            }
             _ = token.cancelled() => break,
         };
 
         match wire::decode(&buffer[..len], src, wire::Protocol::Udp) {
             wire::DecodeOutcome::Request(request) => {
-                let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
-                    tracing::trace!("[flow: {flow_id}]: udp query overflow, drop from {src}");
-                    continue;
-                };
                 let socket = Arc::clone(&socket);
                 let handler = handler.clone();
+                let upstream_slots = Arc::clone(&upstream_slots);
+                let dropped = Arc::clone(&dropped);
                 spawn_tracked(&tracker, task_label::task::DNS_QUERY_HANDLE, async move {
-                    let _permit = permit;
-                    let response = handler.handle(&request).await;
+                    let Some(response) = handler.try_handle(&request, &upstream_slots).await else {
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    };
                     let bytes = wire::encode_response(&response, request.edns_max_size);
                     if let Err(e) = socket.send_to(&bytes, request.src).await {
                         tracing::debug!(

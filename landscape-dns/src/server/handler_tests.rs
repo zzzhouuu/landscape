@@ -1205,6 +1205,24 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn exhausted_upstream_slots_only_drop_cache_misses() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            let handler = handler_for(&server, true);
+            let req = request();
+            let (busy, free) = (tokio::sync::Semaphore::new(0), tokio::sync::Semaphore::new(1));
+            assert!(handler.try_handle(&req, &busy).await.is_none());
+            assert_eq!(server.queries(), 0);
+
+            assert_eq!(addr(&handler.try_handle(&req, &free).await.unwrap()), "1.2.3.4");
+            assert_eq!(free.available_permits(), 1);
+            assert_eq!(addr(&handler.try_handle(&req, &busy).await.unwrap()), "1.2.3.4");
+            assert_eq!(server.queries(), 1);
+        }
+
+        #[tokio::test]
         async fn zero_soa_minimum_allows_next_query_to_recover() {
             if !mark_supported_or_fail() {
                 return;

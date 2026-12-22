@@ -1,7 +1,8 @@
-use std::{sync::Arc, time::Instant};
+use std::{convert::Infallible, sync::Arc, time::Instant};
 
 use arc_swap::ArcSwap;
 use hickory_proto::{op::Message, rr::RecordType};
+use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[cfg(test)]
@@ -129,6 +130,19 @@ impl DnsRequestHandler {
 
     /// The full resolution chain for live queries.
     async fn resolve_query(&self, domain: &ParsedDomain, query_type: RecordType) -> DnsQueryAnswer {
+        let Ok(answer) =
+            self.resolve_query_with(domain, query_type, || Ok::<_, Infallible>(())).await;
+        answer
+    }
+
+    /// Calls `acquire` only when the query has to ask the upstream and holds
+    /// what it returns until the upstream has answered.
+    async fn resolve_query_with<T, E>(
+        &self,
+        domain: &ParsedDomain,
+        query_type: RecordType,
+        acquire: impl FnOnce() -> Result<T, E>,
+    ) -> Result<DnsQueryAnswer, E> {
         let runtime = self.snapshot.load_full();
         let chain = self.chain(&runtime);
         match chain.resolve(domain, query_type).await {
@@ -136,10 +150,11 @@ impl DnsRequestHandler {
                 if answer.stale {
                     self.spawn_cache_refresh(runtime.clone(), domain, query_type);
                 }
-                answer
+                Ok(answer)
             }
             Resolution::NeedsUpstream(resolver) => {
-                chain.resolve_upstream(domain, query_type, resolver).await
+                let _held = acquire()?;
+                Ok(chain.resolve_upstream(domain, query_type, resolver).await)
             }
         }
     }
@@ -165,11 +180,29 @@ impl DnsRequestHandler {
 
     pub async fn handle(&self, req: &DnsRequest) -> Message {
         let start_time = Instant::now();
+        let answer = self.resolve_query(&req.domain, req.query_type).await;
+        self.respond(req, start_time, answer)
+    }
+
+    /// Like [`Self::handle`], but returns `None` when the query needs the
+    /// upstream and no slot is free. Other queries never take a slot.
+    pub async fn try_handle(
+        &self,
+        req: &DnsRequest,
+        upstream_slots: &Semaphore,
+    ) -> Option<Message> {
+        let start_time = Instant::now();
+        let answer = self
+            .resolve_query_with(&req.domain, req.query_type, || upstream_slots.try_acquire())
+            .await
+            .ok()?;
+        Some(self.respond(req, start_time, answer))
+    }
+
+    fn respond(&self, req: &DnsRequest, start_time: Instant, answer: DnsQueryAnswer) -> Message {
+        let DnsQueryAnswer { dns, outcome, authoritative, .. } = answer;
         let query_type = req.query_type;
         let src_ip = req.src.ip();
-
-        let DnsQueryAnswer { dns, outcome, authoritative, .. } =
-            self.resolve_query(&req.domain, query_type).await;
         let response_code = dns.response_code;
 
         self.metric_reporter.record_with(|| DnsMetricEvent {

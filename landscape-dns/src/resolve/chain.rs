@@ -121,8 +121,8 @@ impl<'a> ResolveChain<'a> {
     // ---- entry points ----
 
     /// The live query path up to the cache: redirect → local classification →
-    /// cache. Never waits on the network; a miss goes on to
-    /// [`Self::resolve_upstream`].
+    /// cache. Never waits on the network, so callers can limit only the
+    /// queries that go on to [`Self::resolve_upstream`].
     pub async fn resolve(&self, domain: &ParsedDomain, query_type: RecordType) -> Resolution<'a> {
         // (1) Redirect (global check first)
         if let Some(answer) = self.stage_redirect(domain, query_type) {

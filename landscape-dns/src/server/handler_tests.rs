@@ -177,7 +177,6 @@ pub(crate) fn redirect_test_handler_with_addrs(
 #[allow(clippy::module_inception)]
 mod tests {
     use super::*;
-    use crate::server::snapshot::RULE_REFRESH_TTL_CAP;
     use hickory_proto::op::ResponseCode;
     use hickory_proto::rr::rdata::A;
     use hickory_proto::rr::{RData, Record, RecordType};
@@ -1170,7 +1169,7 @@ mod tests {
     }
 
     #[test]
-    fn renew_dns_rules_preserves_redirects_and_caps_migrated_cache_ttl() {
+    fn renew_dns_rules_preserves_redirects_and_reusable_cache() {
         run_async_test(async {
             let pool = Arc::new(ResolvePool::default());
             let rule = test_runtime_rule();
@@ -1198,20 +1197,11 @@ mod tests {
                     Some(rule.index),
                 )
                 .await;
-            handler
-                .insert(
-                    "short.example.",
-                    RecordType::A,
-                    vec![sample_a_record("short.example.", 3, Ipv4Addr::new(1, 0, 0, 1))],
-                    ResponseCode::NoError,
-                    &DnsRuntimeMarkInfo { mark: FlowMark::default(), priority: 0, qos: 0 },
-                    FilterResult::Unfilter,
-                    Some(rule.id),
-                    Some(rule.index),
-                )
-                .await;
-
             let old_runtime = handler.snapshot.load_full();
+            let key = (Arc::from("cached.example."), RecordType::A);
+            let mut item = (*old_runtime.cache.get(&key).await.unwrap()).clone();
+            item.insert_time -= std::time::Duration::from_secs(30);
+            old_runtime.cache.insert_raw(key, Arc::new(item)).await;
             let (_, resolve_engine) = DnsRequestHandler::test_engines_with_pool(
                 ChainDnsServerInitInfo { dns_rules: vec![rule], redirect_rules: vec![] },
                 &pool,
@@ -1221,24 +1211,13 @@ mod tests {
             let new_runtime = handler.snapshot.load_full();
             assert!(Arc::ptr_eq(&old_runtime.redirect_engine, &new_runtime.redirect_engine));
             assert!(!Arc::ptr_eq(&old_runtime.resolve_engine, &new_runtime.resolve_engine));
-            assert_eq!(
-                new_runtime
-                    .cache
-                    .get(&(Arc::from("cached.example."), RecordType::A))
-                    .await
-                    .unwrap()
-                    .min_ttl,
-                RULE_REFRESH_TTL_CAP
-            );
-            assert_eq!(
-                new_runtime
-                    .cache
-                    .get(&(Arc::from("short.example."), RecordType::A))
-                    .await
-                    .unwrap()
-                    .min_ttl,
-                3
-            );
+            let kept = new_runtime
+                .cache
+                .get(&(Arc::from("cached.example."), RecordType::A))
+                .await
+                .unwrap();
+            assert_eq!(kept.min_ttl, 60);
+            assert!(kept.insert_time.elapsed() >= std::time::Duration::from_secs(30));
         });
     }
 

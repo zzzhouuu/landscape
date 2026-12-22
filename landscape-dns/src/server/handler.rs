@@ -2,19 +2,28 @@ use std::{sync::Arc, time::Instant};
 
 use arc_swap::ArcSwap;
 use hickory_proto::{op::Message, rr::RecordType};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[cfg(test)]
 use crate::resolve::redirect::RedirectAnswer;
 use crate::{
     CheckChainDnsResult,
     domain::ParsedDomain,
-    listener::wire::{self, DnsRequest},
+    listener::{
+        spawn_tracked,
+        wire::{self, DnsRequest},
+    },
     resolve::{
-        RuntimeSnapshot, answer::DnsQueryAnswer, chain::ResolveChain, engine::ResolveEngine,
-        local::LocalResolver, redirect::RedirectEngine,
+        RuntimeSnapshot,
+        answer::DnsQueryAnswer,
+        chain::{Resolution, ResolveChain},
+        engine::ResolveEngine,
+        local::LocalResolver,
+        redirect::RedirectEngine,
     },
     server::snapshot::{SnapshotPatch, SnapshotStore},
 };
+use landscape_common::concurrency::task_label;
 use landscape_common::utils::time::now_ms;
 use landscape_common::{
     domain::dns::error::DnsServiceError,
@@ -28,6 +37,9 @@ pub struct DnsRequestHandler {
     snapshot: Arc<SnapshotStore>,
     pub flow_id: u32,
     pub metric_reporter: DnsMetricReporter,
+    /// Owner of background cache refreshes.
+    token: CancellationToken,
+    tasks: TaskTracker,
 }
 
 pub(crate) struct HandlerDeps {
@@ -62,7 +74,17 @@ impl DnsRequestHandler {
             )),
             flow_id,
             metric_reporter,
+            token: CancellationToken::new(),
+            tasks: TaskTracker::new(),
         }
+    }
+
+    /// Ties background cache refreshes to the flow's listeners, so stopping
+    /// the service cancels and drains them too.
+    pub(crate) fn with_lifetime(mut self, token: CancellationToken, tasks: TaskTracker) -> Self {
+        self.token = token;
+        self.tasks = tasks;
+        self
     }
 
     pub async fn renew_engines(
@@ -108,7 +130,37 @@ impl DnsRequestHandler {
     /// The full resolution chain for live queries.
     async fn resolve_query(&self, domain: &ParsedDomain, query_type: RecordType) -> DnsQueryAnswer {
         let runtime = self.snapshot.load_full();
-        self.chain(&runtime).resolve(domain, query_type).await
+        let chain = self.chain(&runtime);
+        match chain.resolve(domain, query_type).await {
+            Resolution::Answered(answer) => {
+                if answer.stale {
+                    self.spawn_cache_refresh(runtime.clone(), domain, query_type);
+                }
+                answer
+            }
+            Resolution::NeedsUpstream(resolver) => {
+                chain.resolve_upstream(domain, query_type, resolver).await
+            }
+        }
+    }
+
+    fn spawn_cache_refresh(
+        &self,
+        runtime: Arc<RuntimeSnapshot>,
+        domain: &ParsedDomain,
+        query_type: RecordType,
+    ) {
+        let Some(guard) = runtime.cache.begin_refresh(domain, query_type) else { return };
+        let handler = self.clone();
+        let domain = domain.clone();
+        spawn_tracked(&self.tasks, task_label::task::DNS_CACHE_REFRESH, async move {
+            let _guard = guard;
+            let chain = handler.chain(&runtime);
+            tokio::select! {
+                _ = handler.token.cancelled() => {}
+                _ = chain.revalidate(&domain, query_type) => {}
+            }
+        });
     }
 
     pub async fn handle(&self, req: &DnsRequest) -> Message {
@@ -116,7 +168,7 @@ impl DnsRequestHandler {
         let query_type = req.query_type;
         let src_ip = req.src.ip();
 
-        let DnsQueryAnswer { dns, outcome, authoritative } =
+        let DnsQueryAnswer { dns, outcome, authoritative, .. } =
             self.resolve_query(&req.domain, query_type).await;
         let response_code = dns.response_code;
 

@@ -5,7 +5,11 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use hickory_proto::rr::{RData, RecordType, rdata::svcb::SvcParamValue};
+use dashmap::DashSet;
+use hickory_proto::{
+    op::ResponseCode,
+    rr::{RData, RecordType, rdata::svcb::SvcParamValue},
+};
 use moka::{Expiry, future::Cache};
 use uuid::Uuid;
 
@@ -18,6 +22,10 @@ use landscape_common::{
 use crate::domain::ParsedDomain;
 
 use super::{answer::DnsAnswer, rule::DNSResolveRuntime};
+
+/// Upper bound on background refreshes per cache. Beyond it a stale answer is
+/// still served and a later query retries the refresh.
+const MAX_CONCURRENT_REFRESHES: usize = 256;
 
 #[derive(Clone, Debug)]
 pub(crate) struct CacheDNSItem {
@@ -35,10 +43,6 @@ impl CacheDNSItem {
     fn remaining_ttl(&self) -> u32 {
         self.min_ttl
             .saturating_sub(u32::try_from(self.insert_time.elapsed().as_secs()).unwrap_or(u32::MAX))
-    }
-
-    pub(crate) fn is_live(&self) -> bool {
-        self.remaining_ttl() > 0
     }
 
     pub(crate) fn get_update_rules(&self) -> HashSet<FlowMarkInfo> {
@@ -109,8 +113,30 @@ type CacheKey = (Arc<str>, RecordType);
 pub(crate) type DNSCache = Cache<CacheKey, Arc<CacheDNSItem>>;
 
 /// A cache rebuild reinserts the entry with its original timestamp.
+#[derive(Clone, Copy, Debug)]
 struct CacheExpiry {
     max_age: Duration,
+    /// How long past expiry an answer may be served; `None` unless optimistic.
+    max_stale: Option<Duration>,
+}
+
+impl CacheExpiry {
+    /// Age at which the entry expires.
+    fn fresh_for(&self, item: &CacheDNSItem) -> Duration {
+        self.max_age.min(Duration::from_secs(item.min_ttl.into()))
+    }
+
+    /// Age at which the entry can no longer be served, even as stale.
+    /// NXDOMAIN is never served stale: it would hide a name that now exists.
+    fn servable_for(&self, item: &CacheDNSItem) -> Duration {
+        let fresh = self.fresh_for(item);
+        match self.max_stale {
+            Some(max_stale) if item.answer.response_code == ResponseCode::NoError => {
+                fresh + max_stale
+            }
+            _ => fresh,
+        }
+    }
 }
 
 impl Expiry<CacheKey, Arc<CacheDNSItem>> for CacheExpiry {
@@ -120,8 +146,8 @@ impl Expiry<CacheKey, Arc<CacheDNSItem>> for CacheExpiry {
         item: &Arc<CacheDNSItem>,
         now: Instant,
     ) -> Option<Duration> {
-        let lifetime = self.max_age.min(Duration::from_secs(item.min_ttl.into()));
-        Some(lifetime.saturating_sub(now.saturating_duration_since(item.insert_time)))
+        let age = now.saturating_duration_since(item.insert_time);
+        Some(self.servable_for(item).saturating_sub(age))
     }
 
     fn expire_after_update(
@@ -146,11 +172,33 @@ pub(crate) struct CacheEntry {
     pub(crate) matched_rule_order: Option<u32>,
 }
 
+/// A cached answer with TTLs already adjusted for the client.
+pub(crate) struct CacheHit {
+    pub(crate) answer: DnsAnswer,
+    pub(crate) filter: FilterResult,
+    /// The entry has expired and should be refreshed.
+    pub(crate) stale: bool,
+}
+
+/// Marks one entry as being refreshed until dropped.
+pub(crate) struct RefreshGuard {
+    refreshing: Arc<DashSet<CacheKey>>,
+    key: CacheKey,
+}
+
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        self.refreshing.remove(&self.key);
+    }
+}
+
 /// Cache operations shared by the resolution chain, admin APIs and runtime
 /// swaps: lookup with TTL decrement, insert with datapath side effects and
 /// invalidation.
 pub(crate) struct CacheHandle {
     cache: DNSCache,
+    expiry: CacheExpiry,
+    refreshing: Arc<DashSet<CacheKey>>,
     runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
     flow_id: u32,
     sink: Arc<dyn DnsResultSink>,
@@ -174,8 +222,20 @@ impl CacheHandle {
         flow_id: u32,
         sink: Arc<dyn DnsResultSink>,
     ) -> Self {
+        let config = runtime_config.load_full();
+        let expiry = CacheExpiry {
+            max_age: Duration::from_secs(config.cache_ttl.into()),
+            max_stale: config
+                .optimistic
+                .then(|| Duration::from_secs(config.optimistic_max_stale.into())),
+        };
         Self {
-            cache: Self::build_cache(runtime_config.load().as_ref()),
+            cache: Cache::builder()
+                .max_capacity(config.cache_capacity.into())
+                .expire_after(expiry)
+                .build(),
+            expiry,
+            refreshing: Arc::default(),
             runtime_config,
             flow_id,
             sink,
@@ -183,13 +243,24 @@ impl CacheHandle {
         }
     }
 
-    fn build_cache(runtime_config: &CacheRuntimeConfig) -> DNSCache {
-        Cache::builder()
-            .max_capacity(runtime_config.cache_capacity as u64)
-            .expire_after(CacheExpiry {
-                max_age: Duration::from_secs(runtime_config.cache_ttl.into()),
-            })
-            .build()
+    /// Whether this cache may still answer with the entry, fresh or stale.
+    pub fn is_servable(&self, item: &CacheDNSItem) -> bool {
+        item.insert_time.elapsed() < self.expiry.servable_for(item)
+    }
+
+    /// Claims the refresh of one entry. Returns `None` while another refresh
+    /// of it is running or too many are in flight.
+    pub fn begin_refresh(
+        &self,
+        domain: &ParsedDomain,
+        query_type: RecordType,
+    ) -> Option<RefreshGuard> {
+        let key = (domain.raw_arc().clone(), query_type);
+        if self.refreshing.len() >= MAX_CONCURRENT_REFRESHES || !self.refreshing.insert(key.clone())
+        {
+            return None;
+        }
+        Some(RefreshGuard { refreshing: self.refreshing.clone(), key })
     }
 
     /// Iterates over `(key, item)` pairs as owned `Arc`s, matching the
@@ -218,7 +289,7 @@ impl CacheHandle {
     pub fn dns_mark_list(&self) -> HashSet<FlowMarkInfo> {
         let mut update_dns_mark_list = HashSet::new();
         for (_key, value) in self.cache.iter() {
-            if value.is_live() {
+            if self.is_servable(&value) {
                 update_dns_mark_list.extend(value.get_update_rules());
             }
         }
@@ -237,20 +308,22 @@ impl CacheHandle {
         }
     }
 
-    /// Returns valid (TTL-decremented) records for a live entry, or `None`
-    /// when the entry is missing or expired.
-    pub async fn lookup(
-        &self,
-        domain: &ParsedDomain,
-        query_type: RecordType,
-    ) -> Option<(DnsAnswer, FilterResult)> {
+    /// Returns TTL-decremented records for a fresh entry, or short-lived ones
+    /// for an expired entry in optimistic mode. `None` means a cache miss.
+    pub async fn lookup(&self, domain: &ParsedDomain, query_type: RecordType) -> Option<CacheHit> {
         let key = (domain.raw_arc().clone(), query_type);
         let item = self.cache.get(&key).await?;
-        let ttl = item.remaining_ttl();
-        if ttl == 0 {
+        if !self.is_servable(&item) {
             // Moka will evict it. An unconditional removal here could erase a concurrent refresh.
             return None;
         }
+        let remaining = item.remaining_ttl();
+        let stale = remaining == 0 || item.insert_time.elapsed() >= self.expiry.fresh_for(&item);
+        let ttl = if stale {
+            self.runtime_config.load().optimistic_answer_ttl.min(item.min_ttl)
+        } else {
+            remaining
+        };
         let mut answer = item.answer.clone();
         for record in &mut answer.records {
             record.ttl = ttl;
@@ -258,7 +331,7 @@ impl CacheHandle {
         if let Some(soa) = &mut answer.soa {
             soa.ttl = ttl;
         }
-        Some((answer, item.filter.clone()))
+        Some(CacheHit { answer, filter: item.filter.clone(), stale })
     }
 
     pub async fn invalidate(&self, domain: &ParsedDomain, query_type: RecordType) {

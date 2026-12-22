@@ -22,7 +22,7 @@ use crate::{
     resolve::{
         RuntimeSnapshot,
         answer::{DnsAnswer, DnsQueryAnswer},
-        cache::CacheHandle,
+        cache::{CacheHandle, CacheHit},
         local::{LocalAnswer, LocalResolver},
         redirect::RedirectAnswer,
         rule::DNSResolveRuntime,
@@ -45,6 +45,13 @@ enum CacheWritePolicy {
     /// Persist the outcome; `query_filtered` queries clear any stale entry
     /// instead of inserting.
     Write { query_filtered: bool },
+}
+
+/// Outcome of the stages that need no network.
+pub(crate) enum Resolution<'a> {
+    Answered(DnsQueryAnswer),
+    /// Cache miss: the matched rule has to ask its upstream.
+    NeedsUpstream(&'a DNSResolveRuntime),
 }
 
 /// The resolution chain shared by live queries, config checks and cache
@@ -113,12 +120,18 @@ impl<'a> ResolveChain<'a> {
 
     // ---- entry points ----
 
-    /// The live query path: redirect → local classification → cache/upstream.
-    pub async fn resolve(&self, domain: &ParsedDomain, query_type: RecordType) -> DnsQueryAnswer {
+    /// The live query path up to the cache: redirect → local classification →
+    /// cache. Never waits on the network; a miss goes on to
+    /// [`Self::resolve_upstream`].
+    pub async fn resolve(&self, domain: &ParsedDomain, query_type: RecordType) -> Resolution<'a> {
         // (1) Redirect (global check first)
         if let Some(answer) = self.stage_redirect(domain, query_type) {
             let response_code = answer.response_code();
-            return DnsQueryAnswer::local(answer.records, answer.outcome, response_code);
+            return Resolution::Answered(DnsQueryAnswer::local(
+                answer.records,
+                answer.outcome,
+                response_code,
+            ));
         }
 
         // (2) Local classification (blocked TLDs, localhost, local zone,
@@ -130,17 +143,19 @@ impl<'a> ResolveChain<'a> {
                 LocalAnswer::Answered { records, outcome } => (records, outcome),
                 LocalAnswer::Empty { outcome } => (vec![], outcome),
             };
-            return DnsQueryAnswer::local(records, outcome, response_code);
+            return Resolution::Answered(DnsQueryAnswer::local(records, outcome, response_code));
         }
-        self.resolve_from_cache_or_upstream(domain, query_type).await
+        self.resolve_from_cache(domain, query_type).await
     }
 
-    async fn resolve_from_cache_or_upstream(
+    async fn resolve_from_cache(
         &self,
         domain: &ParsedDomain,
         query_type: RecordType,
-    ) -> DnsQueryAnswer {
-        if let Some((mut dns, filter)) = self.runtime.cache.lookup(domain, query_type).await {
+    ) -> Resolution<'a> {
+        if let Some(CacheHit { answer: mut dns, filter, stale }) =
+            self.runtime.cache.lookup(domain, query_type).await
+        {
             let filtered = is_type_filtered(query_type, &filter);
             let outcome = if dns.response_code == ResponseCode::NXDomain {
                 DnsOutcome::NxDomain
@@ -150,25 +165,41 @@ impl<'a> ResolveChain<'a> {
                 DnsOutcome::Hit
             };
             dns.records = if filtered { vec![] } else { filter_result(dns.records, &filter) };
-            return DnsQueryAnswer { dns, outcome, authoritative: false };
+            return Resolution::Answered(DnsQueryAnswer {
+                dns,
+                outcome,
+                authoritative: false,
+                // Filtered queries never go upstream, so there is nothing to refresh.
+                stale: stale && !filtered,
+            });
         }
 
         let Some(resolver) = self.runtime.resolve_engine.find_match(domain) else {
-            return DnsQueryAnswer {
+            return Resolution::Answered(DnsQueryAnswer {
                 dns: DnsAnswer::new(vec![], ResponseCode::NoError),
                 outcome: DnsOutcome::Normal,
                 authoritative: false,
-            };
+                stale: false,
+            });
         };
-        let filter = resolver.filter_mode();
-        if is_type_filtered(query_type, &filter) {
-            return DnsQueryAnswer {
+        if is_type_filtered(query_type, &resolver.filter_mode()) {
+            return Resolution::Answered(DnsQueryAnswer {
                 dns: DnsAnswer::new(vec![], ResponseCode::NoError),
                 outcome: DnsOutcome::Filter,
                 authoritative: false,
-            };
+                stale: false,
+            });
         }
+        Resolution::NeedsUpstream(resolver)
+    }
 
+    /// Second half of the live path, for [`Resolution::NeedsUpstream`].
+    pub async fn resolve_upstream(
+        &self,
+        domain: &ParsedDomain,
+        query_type: RecordType,
+        resolver: &DNSResolveRuntime,
+    ) -> DnsQueryAnswer {
         let mut dns = self
             .stage_rule(
                 domain,
@@ -182,8 +213,22 @@ impl<'a> ResolveChain<'a> {
             ResponseCode::NXDomain => DnsOutcome::NxDomain,
             _ => DnsOutcome::Error,
         };
-        dns.records = filter_result(dns.records, &filter);
-        DnsQueryAnswer { dns, outcome, authoritative: false }
+        dns.records = filter_result(dns.records, &resolver.filter_mode());
+        DnsQueryAnswer { dns, outcome, authoritative: false, stale: false }
+    }
+
+    /// Background refresh of an entry that was just served stale. A failed or
+    /// uncacheable lookup leaves the stale entry in place.
+    pub async fn revalidate(&self, domain: &ParsedDomain, query_type: RecordType) {
+        if let Some(resolver) = self.runtime.resolve_engine.find_match(domain) {
+            self.stage_rule(
+                domain,
+                query_type,
+                resolver,
+                CacheWritePolicy::Write { query_filtered: false },
+            )
+            .await;
+        }
     }
 
     /// Config-check path: read-only chain report, plus a projection of what a
@@ -285,7 +330,12 @@ impl<'a> ResolveChain<'a> {
         // `RefreshRequiresRule`.
         if domain.name().ends_with(".arpa") {
             self.clear_stale_entry_and_refresh_maps(domain, query_type).await;
-            let answer = self.resolve_from_cache_or_upstream(domain, query_type).await;
+            let answer = match self.resolve_from_cache(domain, query_type).await {
+                Resolution::Answered(answer) => answer,
+                Resolution::NeedsUpstream(resolver) => {
+                    self.resolve_upstream(domain, query_type, resolver).await
+                }
+            };
             return Ok(CheckChainDnsResult {
                 records: Some(crate::to_common_records(answer.dns.records)),
                 ..Default::default()
@@ -341,7 +391,7 @@ impl<'a> ResolveChain<'a> {
         query_type: RecordType,
         apply_filter: bool,
     ) {
-        if let Some((answer, filter)) = cache.lookup(domain, query_type).await {
+        if let Some(CacheHit { answer, filter, .. }) = cache.lookup(domain, query_type).await {
             result.query_filtered |= is_type_filtered(query_type, &filter);
             if result.rule_filter.is_none() {
                 result.rule_filter = Some(filter.clone());

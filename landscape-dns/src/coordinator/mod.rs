@@ -42,7 +42,9 @@ impl DnsCoordinator {
     pub async fn apply_cache_config(&self, cache_runtime: CacheRuntimeConfig) {
         let previous_cache_runtime = self.server.cache_config();
         let rebuild_cache = previous_cache_runtime.cache_capacity != cache_runtime.cache_capacity
-            || previous_cache_runtime.cache_ttl != cache_runtime.cache_ttl;
+            || previous_cache_runtime.cache_ttl != cache_runtime.cache_ttl
+            || previous_cache_runtime.optimistic != cache_runtime.optimistic
+            || previous_cache_runtime.optimistic_max_stale != cache_runtime.optimistic_max_stale;
         self.server.update_runtime_config(cache_runtime);
         self.server.renew_runtime_config(rebuild_cache).await;
     }

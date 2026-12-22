@@ -109,6 +109,8 @@ pub(crate) struct DnsQueryAnswer {
     pub dns: DnsAnswer,
     pub outcome: DnsOutcome,
     pub authoritative: bool,
+    /// Served from an expired cache entry; the caller should refresh it.
+    pub stale: bool,
 }
 
 impl DnsQueryAnswer {
@@ -117,6 +119,7 @@ impl DnsQueryAnswer {
             dns: DnsAnswer::new(records, code),
             outcome,
             authoritative: true,
+            stale: false,
         }
     }
 }

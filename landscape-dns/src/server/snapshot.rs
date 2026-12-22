@@ -143,7 +143,7 @@ impl SnapshotStore {
         for (key, value) in current_cache.iter() {
             let (domain, req_type) = &*key;
             let Ok(pd) = ParsedDomain::new(domain) else { continue };
-            if value.is_live()
+            if new_cache.is_servable(&value)
                 && redirects
                     .lookup(&pd, *req_type, self.local_resolver.local_answer_provider())
                     .is_none()
@@ -193,7 +193,7 @@ impl SnapshotStore {
                     matched_rule_order: Some(resolver.order()),
                 };
 
-                if new_item.is_live() {
+                if new_cache.is_servable(&new_item) {
                     new_cache.insert_raw((domain.clone(), *req_type), Arc::new(new_item)).await;
                 }
             }

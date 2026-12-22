@@ -9,6 +9,7 @@ pub(crate) use landscape_common::domain::dns::domain::normalize_domain_text;
 /// and shared unchanged across the whole resolution chain (local resolver,
 /// redirect engine, resolve engine, cache), so no stage re-normalizes or
 /// re-copies the name.
+#[derive(Clone)]
 pub struct ParsedDomain {
     /// FQDN with trailing dot, lowercase ASCII/Punycode.
     raw: Arc<str>,

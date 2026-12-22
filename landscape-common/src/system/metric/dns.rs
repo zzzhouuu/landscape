@@ -48,6 +48,7 @@ pub enum DnsOutcome {
     Local,    // 重定向有值
     Block,    // 重定向空值
     Hit,      // 命中缓存
+    Stale,    // 命中过期缓存 (乐观缓存),计入缓存命中
     NxDomain, // 域名不存在
     Filter,   // 被过滤 (OnlyIPv4/OnlyIPv6)
     #[default]

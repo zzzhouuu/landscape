@@ -1176,6 +1176,8 @@ mod tests {
                 test_handler_with_config(optimistic_config(), 1, vec![rule.clone()], vec![]);
             cache_expired(&handler, &rule, ResponseCode::NoError, Duration::from_secs(60)).await;
             let req = request();
+            let hit = handler.resolve_query(&req.domain, RecordType::A).await;
+            assert_eq!(hit.outcome, DnsOutcome::Stale);
 
             // The upstream is held, so these can only be answered from the cache.
             for _ in 0..3 {

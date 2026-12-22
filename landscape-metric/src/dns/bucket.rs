@@ -37,7 +37,7 @@ impl DnsCounters {
     pub(crate) fn record(&mut self, metric: &DnsMetric) {
         self.total_queries += 1;
         match metric.status {
-            DnsOutcome::Hit => self.cache_hit_count += 1,
+            DnsOutcome::Hit | DnsOutcome::Stale => self.cache_hit_count += 1,
             DnsOutcome::Block => self.block_count += 1,
             DnsOutcome::Filter => self.filter_count += 1,
             DnsOutcome::NxDomain => self.nxdomain_count += 1,
@@ -47,24 +47,25 @@ impl DnsCounters {
 
         let effective =
             !matches!(metric.status, DnsOutcome::Block | DnsOutcome::Filter | DnsOutcome::Error);
+        let hit = matches!(metric.status, DnsOutcome::Hit | DnsOutcome::Stale);
         if effective {
             self.total_effective_queries += 1;
             match metric.query_type.as_str() {
                 "A" => {
                     self.total_v4 += 1;
-                    if metric.status == DnsOutcome::Hit {
+                    if hit {
                         self.hit_count_v4 += 1;
                     }
                 }
                 "AAAA" => {
                     self.total_v6 += 1;
-                    if metric.status == DnsOutcome::Hit {
+                    if hit {
                         self.hit_count_v6 += 1;
                     }
                 }
                 _ => {
                     self.total_other += 1;
-                    if metric.status == DnsOutcome::Hit {
+                    if hit {
                         self.hit_count_other += 1;
                     }
                 }
@@ -514,6 +515,21 @@ mod tests {
         assert_eq!(counters.filter_count, 1);
         assert_eq!(counters.nxdomain_count, 1);
         assert_eq!(counters.error_count, 1);
+    }
+
+    #[test]
+    fn stale_answers_count_as_cache_hits_without_latency() {
+        let batch: Vec<_> = ["A", "AAAA", "TXT"]
+            .map(|qtype| dns_metric(1, "a", qtype, DnsOutcome::Stale, 100_000, 1))
+            .into();
+        let row = dns_bucket_rows_from_batch(&batch).remove(0);
+        assert_eq!(row.counts.cache_hit_count, 3);
+        assert_eq!(row.counts.total_effective_queries, 3);
+        assert_eq!(
+            (row.counts.hit_count_v4, row.counts.hit_count_v6, row.counts.hit_count_other),
+            (1, 1, 1)
+        );
+        assert!(row.latency.is_empty());
     }
 
     #[test]

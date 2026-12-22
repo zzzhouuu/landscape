@@ -170,6 +170,8 @@ impl<'a> ResolveChain<'a> {
                 DnsOutcome::NxDomain
             } else if filtered {
                 DnsOutcome::Filter
+            } else if stale {
+                DnsOutcome::Stale
             } else {
                 DnsOutcome::Hit
             };

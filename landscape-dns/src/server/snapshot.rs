@@ -18,15 +18,12 @@ use crate::{
     },
 };
 
-/// Migrated cache entries keep a TTL at most this long when rules are
-/// refreshed, so stale answers converge quickly after a config change.
-pub(crate) const RULE_REFRESH_TTL_CAP: u32 = 5;
-
 /// What part of the runtime snapshot to replace on a config refresh.
 pub(crate) enum SnapshotPatch {
-    /// Replace both engines; migrated cache TTL is capped.
+    /// Replace both engines, keeping cache entries whose rule and upstream are
+    /// unchanged.
     Full { redirect_engine: RedirectEngine, resolve_engine: ResolveEngine },
-    /// Replace only the resolve engine; migrated cache TTL is capped.
+    /// Replace only the resolve engine, with the same cache migration.
     Resolves { resolve_engine: ResolveEngine },
     /// Replace only the redirect engine, dropping cache entries now claimed
     /// by redirects.
@@ -90,21 +87,11 @@ impl SnapshotStore {
     pub async fn apply(&self, patch: SnapshotPatch) {
         match patch {
             SnapshotPatch::Full { redirect_engine, resolve_engine } => {
-                self.swap(
-                    Arc::new(redirect_engine),
-                    Arc::new(resolve_engine),
-                    Some(RULE_REFRESH_TTL_CAP),
-                )
-                .await;
+                self.swap(Arc::new(redirect_engine), Arc::new(resolve_engine)).await;
             }
             SnapshotPatch::Resolves { resolve_engine } => {
                 let current = self.runtime.load_full();
-                self.swap(
-                    current.redirect_engine.clone(),
-                    Arc::new(resolve_engine),
-                    Some(RULE_REFRESH_TTL_CAP),
-                )
-                .await;
+                self.swap(current.redirect_engine.clone(), Arc::new(resolve_engine)).await;
             }
             SnapshotPatch::Redirects { redirect_engine } => {
                 let current = self.runtime.load_full();
@@ -114,23 +101,17 @@ impl SnapshotStore {
             }
             SnapshotPatch::RebuildCache => {
                 let current = self.runtime.load_full();
-                self.swap(current.redirect_engine.clone(), current.resolve_engine.clone(), None)
-                    .await;
+                self.swap(current.redirect_engine.clone(), current.resolve_engine.clone()).await;
             }
         }
     }
 
     /// Rebuilds the cache, migrates surviving entries, publishes the new
     /// runtime snapshot and refreshes the eBPF mark/route maps.
-    async fn swap(
-        &self,
-        redirect_engine: Arc<RedirectEngine>,
-        resolve_engine: Arc<ResolveEngine>,
-        ttl_cap: Option<u32>,
-    ) {
+    async fn swap(&self, redirect_engine: Arc<RedirectEngine>, resolve_engine: Arc<ResolveEngine>) {
         let new_cache =
             CacheHandle::new(self.runtime_config.clone(), self.flow_id, self.sink.clone());
-        self.migrate_cache(&new_cache, &redirect_engine, &resolve_engine, ttl_cap).await;
+        self.migrate_cache(&new_cache, &redirect_engine, &resolve_engine).await;
         new_cache.run_pending_tasks().await;
         self.publish(redirect_engine, resolve_engine, new_cache);
     }
@@ -179,7 +160,6 @@ impl SnapshotStore {
         new_cache: &CacheHandle,
         redirects: &RedirectEngine,
         resolves: &ResolveEngine,
-        ttl_cap: Option<u32>,
     ) {
         let current = self.runtime.load_full();
 
@@ -207,7 +187,7 @@ impl SnapshotStore {
                     answer: cache_item.answer.clone(),
                     mark: resolver.mark().clone(),
                     insert_time: cache_item.insert_time,
-                    min_ttl: ttl_cap.map_or(cache_item.min_ttl, |cap| cache_item.min_ttl.min(cap)),
+                    min_ttl: cache_item.min_ttl,
                     filter: resolver.filter_mode(),
                     matched_rule_id: Some(resolver.get_config_id()),
                     matched_rule_order: Some(resolver.order()),

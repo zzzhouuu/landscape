@@ -113,6 +113,15 @@ impl<'a> ResolveChain<'a> {
                     ))
                     .await;
             }
+            // A partial answer still gives the client addresses to connect to.
+            CacheWritePolicy::Write { query_filtered: false } if answer.truncated => {
+                self.runtime.cache.mark_uncached(CacheHandle::resolver_cache_entry(
+                    resolver,
+                    domain.raw_arc(),
+                    query_type,
+                    answer.clone(),
+                ));
+            }
             _ => {}
         }
         answer

@@ -787,6 +787,36 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn partial_answer_is_marked_but_not_cached() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            server.push_udp(ScriptedAction::Truncate);
+            for _ in 0..3 {
+                server.push_tcp(ScriptedAction::Reset);
+            }
+            let rule = DNSRuntimeRule {
+                mark: FlowMark::from(0x0100),
+                ..server_rule(&server, true)
+            };
+            let sink = Arc::new(RecordingSink::default());
+            let handler = handler_with_pool(
+                ChainDnsServerInitInfo { dns_rules: vec![rule], ..Default::default() },
+                &Arc::new(ResolvePool::default()),
+                sink.clone(),
+            );
+            let partial = wire_answer(&handler, &request()).await;
+            assert!(partial.metadata.truncation);
+            assert_eq!(partial.answers.len(), 1);
+
+            let marks = sink.0.lock().unwrap().clone();
+            assert_eq!(marks.len(), 1);
+            assert_eq!(marks[0].ip.to_string(), partial.answers[0].data.to_string());
+            assert_eq!(handler.snapshot.load_full().cache.iter().count(), 0);
+        }
+
+        #[tokio::test]
         async fn negative_soa_survives_cache_hit_and_expires_on_time() {
             if !mark_supported_or_fail() {
                 return;
@@ -1550,6 +1580,81 @@ mod tests {
         let (_, rules) = DnsRequestHandler::test_engines_with_pool(init(), &pool);
         handler.renew_dns_rules(rules).await;
         assert!(handler.snapshot.load_full().cache.get(&key).await.is_none());
+    }
+
+    /// Domains of different rules can share an address, e.g. on a CDN.
+    #[tokio::test]
+    async fn shared_address_keeps_the_mark_of_the_first_matching_rule() {
+        let sink = Arc::new(RecordingSink::default());
+        let handler =
+            handler_with_pool(Default::default(), &Arc::new(ResolvePool::default()), sink.clone());
+        let insert = async |name: &str, priority: u16, addr: Ipv4Addr| {
+            let mark = FlowMark::from(0x0100 | priority);
+            handler
+                .insert(
+                    name,
+                    RecordType::A,
+                    vec![sample_a_record(name, 60, addr)],
+                    ResponseCode::NoError,
+                    &DnsRuntimeMarkInfo { mark, priority, qos: 0 },
+                    FilterResult::Unfilter,
+                    None,
+                    None,
+                )
+                .await;
+        };
+        let last_priority = || sink.0.lock().unwrap().last().unwrap().priority;
+        let shared = Ipv4Addr::new(1, 1, 1, 1);
+        let runtime = handler.snapshot.load_full();
+
+        insert("second.example.", 2, shared).await;
+        assert_eq!(last_priority(), 2);
+        insert("first.example.", 1, shared).await;
+        assert_eq!(last_priority(), 1);
+        insert("third.example.", 3, shared).await;
+        assert_eq!(last_priority(), 1);
+        runtime.cache.refresh_marks();
+        assert_eq!(sink.0.lock().unwrap().len(), 1);
+        assert_eq!(last_priority(), 1);
+
+        // The claim ends when the entry moves to another address or is removed.
+        insert("first.example.", 1, Ipv4Addr::new(2, 2, 2, 2)).await;
+        insert("third.example.", 3, shared).await;
+        assert_eq!(last_priority(), 2);
+        let second = ParsedDomain::new("second.example.").unwrap();
+        handler.invalidate_cache_entry(&second, RecordType::A).await;
+        insert("third.example.", 3, shared).await;
+        assert_eq!(last_priority(), 3);
+    }
+
+    #[tokio::test]
+    async fn zero_ttl_answer_is_marked_but_not_cached() {
+        let sink = Arc::new(RecordingSink::default());
+        let handler =
+            handler_with_pool(Default::default(), &Arc::new(ResolvePool::default()), sink.clone());
+        let name = "zero-ttl.example.";
+        let addr = Ipv4Addr::new(1, 1, 1, 1);
+        for ttl in [60, 0] {
+            sink.0.lock().unwrap().clear();
+            handler
+                .insert(
+                    name,
+                    RecordType::A,
+                    vec![sample_a_record(name, ttl, addr)],
+                    ResponseCode::NoError,
+                    &DnsRuntimeMarkInfo { mark: FlowMark::from(0x0100), priority: 1, qos: 0 },
+                    FilterResult::Unfilter,
+                    None,
+                    None,
+                )
+                .await;
+            let marks = sink.0.lock().unwrap().clone();
+            assert_eq!(marks.len(), 1, "ttl {ttl}");
+            assert_eq!(marks[0].ip, IpAddr::V4(addr));
+            let cached =
+                handler.snapshot.load_full().cache.get(&(name.into(), RecordType::A)).await;
+            assert_eq!(cached.is_some(), ttl > 0);
+        }
     }
 
     #[tokio::test]

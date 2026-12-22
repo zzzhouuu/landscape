@@ -1,6 +1,7 @@
 use std::{
-    collections::HashSet,
-    sync::{Arc, RwLock},
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
 
@@ -192,6 +193,30 @@ impl Drop for RefreshGuard {
     }
 }
 
+/// Cached entries that want a datapath mark, by address. The datapath keeps one
+/// mark per address, so domains sharing one (e.g. on a CDN) compete for it.
+#[derive(Default)]
+struct MarkClaims(HashMap<IpAddr, Vec<Arc<CacheDNSItem>>>);
+
+impl MarkClaims {
+    fn add(&mut self, item: &Arc<CacheDNSItem>) {
+        for info in item.get_update_rules() {
+            self.0.entry(info.ip).or_default().push(item.clone());
+        }
+    }
+
+    fn remove(&mut self, item: &Arc<CacheDNSItem>) {
+        for info in item.get_update_rules() {
+            if let Some(items) = self.0.get_mut(&info.ip) {
+                items.retain(|other| !Arc::ptr_eq(other, item));
+                if items.is_empty() {
+                    self.0.remove(&info.ip);
+                }
+            }
+        }
+    }
+}
+
 /// Cache operations shared by the resolution chain, admin APIs and runtime
 /// swaps: lookup with TTL decrement, insert with datapath side effects and
 /// invalidation.
@@ -199,6 +224,8 @@ pub(crate) struct CacheHandle {
     cache: DNSCache,
     expiry: CacheExpiry,
     refreshing: Arc<DashSet<CacheKey>>,
+    /// Kept in step with `cache` by its eviction listener.
+    claims: Arc<Mutex<MarkClaims>>,
     runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
     flow_id: u32,
     sink: Arc<dyn DnsResultSink>,
@@ -229,13 +256,19 @@ impl CacheHandle {
                 .optimistic
                 .then(|| Duration::from_secs(config.optimistic_max_stale.into())),
         };
+        let claims = Arc::<Mutex<MarkClaims>>::default();
+        let evicted_claims = claims.clone();
         Self {
             cache: Cache::builder()
                 .max_capacity(config.cache_capacity.into())
                 .expire_after(expiry)
+                .eviction_listener(move |_, item, _| {
+                    evicted_claims.lock().unwrap_or_else(|err| err.into_inner()).remove(&item);
+                })
                 .build(),
             expiry,
             refreshing: Arc::default(),
+            claims,
             runtime_config,
             flow_id,
             sink,
@@ -277,23 +310,61 @@ impl CacheHandle {
     /// Direct insert for cache migration paths (no TTL computation, no eBPF
     /// side effects): the item keeps its original bookkeeping.
     pub async fn insert_raw(&self, key: (Arc<str>, RecordType), item: Arc<CacheDNSItem>) {
+        // Claim first: the cache may evict the item as soon as it is inserted.
+        self.lock_claims().add(&item);
         self.cache.insert(key, item).await;
+    }
+
+    fn lock_claims(&self) -> std::sync::MutexGuard<'_, MarkClaims> {
+        self.claims.lock().unwrap_or_else(|err| err.into_inner())
     }
 
     pub async fn run_pending_tasks(&self) {
         self.cache.run_pending_tasks().await;
     }
 
-    /// All (mark, ip) pairs held by cached records that must live in the
-    /// eBPF flow-dns map.
-    pub fn dns_mark_list(&self) -> HashSet<FlowMarkInfo> {
-        let mut update_dns_mark_list = HashSet::new();
+    /// The mark each cached address must have in the eBPF flow-dns map. An
+    /// address shared by several rules gets the mark of the first one.
+    pub fn dns_mark_list(&self) -> Vec<FlowMarkInfo> {
+        let mut marks = HashMap::<IpAddr, FlowMarkInfo>::new();
         for (_key, value) in self.cache.iter() {
-            if self.is_servable(&value) {
-                update_dns_mark_list.extend(value.get_update_rules());
+            if !self.is_servable(&value) {
+                continue;
+            }
+            for info in value.get_update_rules() {
+                let best = marks.entry(info.ip).or_insert_with(|| info.clone());
+                if info.priority < best.priority {
+                    *best = info;
+                }
             }
         }
-        update_dns_mark_list
+        marks.into_values().collect()
+    }
+
+    /// Marks to write for a new answer: its own, except on addresses where an
+    /// earlier rule still has a servable entry.
+    fn marks_after_insert(&self, claims: &MarkClaims, item: &CacheDNSItem) -> Vec<FlowMarkInfo> {
+        item.get_update_rules()
+            .into_iter()
+            .map(|own| {
+                let best = claims
+                    .0
+                    .get(&own.ip)
+                    .into_iter()
+                    .flatten()
+                    .filter(|other| other.mark.priority < own.priority && self.is_servable(other))
+                    .min_by_key(|other| other.mark.priority);
+                match best {
+                    Some(other) => FlowMarkInfo {
+                        ip: own.ip,
+                        mark: other.mark.mark.into(),
+                        priority: other.mark.priority,
+                        qos: other.mark.qos,
+                    },
+                    None => own,
+                }
+            })
+            .collect()
     }
 
     pub fn retire(&self) {
@@ -303,7 +374,7 @@ impl CacheHandle {
     pub fn refresh_marks(&self) {
         let active = self.active.write().unwrap_or_else(|err| err.into_inner());
         if *active {
-            self.sink.refresh_dns_marks(self.flow_id, self.dns_mark_list().into_iter().collect());
+            self.sink.refresh_dns_marks(self.flow_id, self.dns_mark_list());
             self.sink.rebuild_route_cache();
         }
     }
@@ -373,11 +444,7 @@ impl CacheHandle {
             }
         };
 
-        if min_ttl == 0 {
-            self.cache.invalidate(&(domain_key, query_type)).await;
-            return;
-        }
-        let cache_item = CacheDNSItem {
+        let cache_item = Arc::new(CacheDNSItem {
             answer,
             mark,
             insert_time: Instant::now(),
@@ -385,17 +452,41 @@ impl CacheHandle {
             filter,
             matched_rule_id,
             matched_rule_order,
-        };
-        let update_dns_mark_list = cache_item.get_update_rules();
+        });
+        let key = (domain_key, query_type);
+        if min_ttl == 0 {
+            // Not cacheable, but the client still connects to these addresses,
+            // so they need their marks below.
+            self.cache.invalidate(&key).await;
+        } else {
+            self.insert_raw(key, cache_item.clone()).await;
+        }
+        self.record_marks(&cache_item);
+    }
 
-        self.cache.insert((domain_key, query_type), Arc::new(cache_item)).await;
+    /// Marks the addresses of an answer that is served but must not be cached,
+    /// leaving any cached entry in place.
+    pub fn mark_uncached(&self, entry: CacheEntry) {
+        self.record_marks(&CacheDNSItem {
+            answer: entry.answer,
+            mark: entry.mark,
+            insert_time: Instant::now(),
+            min_ttl: 0,
+            filter: entry.filter,
+            matched_rule_id: entry.matched_rule_id,
+            matched_rule_order: entry.matched_rule_order,
+        });
+    }
 
-        // hand the resulting marks to the datapath sink
-        if !update_dns_mark_list.is_empty() {
-            let active = self.active.read().unwrap_or_else(|err| err.into_inner());
-            if *active {
-                self.sink
-                    .record_dns_answer(self.flow_id, update_dns_mark_list.into_iter().collect());
+    fn record_marks(&self, item: &CacheDNSItem) {
+        // Hand the resulting marks to the datapath sink. The claims stay locked
+        // so concurrent answers for one address are written in decision order.
+        let active = self.active.read().unwrap_or_else(|err| err.into_inner());
+        if *active {
+            let claims = self.lock_claims();
+            let marks = self.marks_after_insert(&claims, item);
+            if !marks.is_empty() {
+                self.sink.record_dns_answer(self.flow_id, marks);
             }
         }
     }

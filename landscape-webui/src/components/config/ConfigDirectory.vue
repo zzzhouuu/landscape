@@ -6,14 +6,17 @@ import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
 const theme = useThemeVars();
-const props = defineProps<{ sections: string[]; target: string }>();
+const props = defineProps<{
+  sections: { id: string; titleKey: string }[];
+  target: string;
+}>();
 const emit = defineEmits<{ select: [] }>();
 const directory = useTemplateRef("directory");
 const scroller = computed(() =>
   directory.value?.closest<HTMLElement>(".settings-scroll"),
 );
 
-const current = ref(props.sections[0]);
+const current = ref(props.sections[0].id);
 function card(id: string) {
   return document.getElementById(id + "-config");
 }
@@ -25,7 +28,8 @@ let selection: { top: number; width: number; height: number } | undefined;
 function selectSection(id: string) {
   const el = scroller.value;
   const target = card(id);
-  if (!el || !target || !props.sections.includes(id)) return;
+  if (!el || !target || !props.sections.some((section) => section.id === id))
+    return;
   target.scrollIntoView();
   current.value = id;
   selection = {
@@ -54,13 +58,13 @@ function syncSection() {
     el.scrollTop > 0 &&
     el.scrollHeight - el.clientHeight - el.scrollTop <= 1
   ) {
-    current.value = props.sections[props.sections.length - 1];
+    current.value = props.sections[props.sections.length - 1].id;
     return;
   }
 
   const top = el.getBoundingClientRect().top + 1;
-  let active = props.sections[0];
-  for (const id of props.sections) {
+  let active = props.sections[0].id;
+  for (const { id } of props.sections) {
     const element = card(id);
     if (element && element.getBoundingClientRect().top <= top) active = id;
   }
@@ -82,7 +86,7 @@ watch(() => props.target, selectSection, { flush: "post" });
       class="anchor-card"
     >
       <button
-        v-for="id in sections"
+        v-for="{ id, titleKey } in sections"
         :key="id"
         type="button"
         :aria-current="current === id ? 'location' : undefined"
@@ -92,7 +96,7 @@ watch(() => props.target, selectSection, { flush: "post" });
           selectSection(id);
         "
       >
-        {{ t("config." + id.replace("-", "_") + "_title") }}
+        {{ t(titleKey) }}
       </button>
     </n-card>
   </nav>

@@ -76,6 +76,10 @@ export function is_mac(value: string): boolean {
   return /^([0-9a-fA-F]{2}[:-]){5}([0-9a-fA-F]{2})$/.test(value);
 }
 
+export function normalizeMac(mac: string): string {
+  return mac.trim().toLowerCase().replace(/-/g, ":");
+}
+
 /**
  * IPv4 专门打码：保留前两组，遮蔽后两组
  * 192.168.1.123 -> 192.168.*.*

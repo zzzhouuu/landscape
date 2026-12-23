@@ -11,12 +11,8 @@ import type {
   EnrolledDevice,
 } from "@landscape-router/types/api/schemas";
 import { get_enrolled_devices } from "@/api/network/enrolled_device";
-import { is_ipv4, is_mac, mask_string } from "@/lib/common";
+import { is_ipv4, is_mac, mask_string, normalizeMac } from "@/lib/common";
 import { useFrontEndStore } from "@/stores/app/front_end_config";
-
-function normalizeMac(mac: string): string {
-  return mac.trim().toLowerCase().replace(/-/g, ":");
-}
 
 function expandIpv6(value: string): string | null {
   const normalized = value.trim().toLowerCase().split("%")[0];

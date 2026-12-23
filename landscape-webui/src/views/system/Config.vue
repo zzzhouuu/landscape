@@ -38,13 +38,40 @@ const lanHostnameStore = useLanHostnameConfigStore();
 const message = useMessage();
 
 const tabs = [
-  { name: "general", sections: ["ui", "time"] },
-  { name: "dns", sections: ["dns", "dns-guard", "doh", "lan-hostname"] },
+  {
+    name: "general",
+    sections: [
+      { id: "ui", titleKey: CONFIG_SECTION_TITLE_KEYS.ui },
+      { id: "time", titleKey: CONFIG_SECTION_TITLE_KEYS.time },
+    ],
+  },
+  {
+    name: "dns",
+    sections: [
+      { id: "dns", titleKey: CONFIG_SECTION_TITLE_KEYS.dns_cache },
+      { id: "dns-guard", titleKey: CONFIG_SECTION_TITLE_KEYS.dns_guard },
+      { id: "doh", titleKey: CONFIG_SECTION_TITLE_KEYS.doh },
+      { id: "lan-hostname", titleKey: CONFIG_SECTION_TITLE_KEYS.lan_hostname },
+    ],
+  },
   {
     name: "monitoring",
-    sections: ["connect-metric", "dns-metric", "self-monitor"],
+    sections: [
+      {
+        id: "connect-metric",
+        titleKey: CONFIG_SECTION_TITLE_KEYS.connect_metric,
+      },
+      { id: "dns-metric", titleKey: CONFIG_SECTION_TITLE_KEYS.dns_metric },
+      { id: "self-monitor", titleKey: "config.self_monitor_title" },
+    ],
   },
-  { name: "maintenance", sections: ["password", "backup"] },
+  {
+    name: "maintenance",
+    sections: [
+      { id: "password", titleKey: "config.password_title" },
+      { id: "backup", titleKey: "config.backup_title" },
+    ],
+  },
 ];
 const route = useRoute();
 const scroller = ref<ScrollbarInst>();
@@ -53,7 +80,7 @@ const linkedSection = ref("");
 const sections = computed(() => {
   const tab = tabs.find(({ name }) => name === activeTab.value)!;
   return tab.sections.filter(
-    (id) => id !== "self-monitor" || capabilities.HAS("mem_track"),
+    ({ id }) => id !== "self-monitor" || capabilities.HAS("mem_track"),
   );
 });
 
@@ -81,7 +108,9 @@ watch(
   [() => route.query.section, () => route.query.tab],
   ([section, tab]) => {
     const id = typeof section === "string" ? section : "";
-    const target = tabs.find(({ sections }) => sections.includes(id));
+    const target = tabs.find(({ sections }) =>
+      sections.some((section) => section.id === id),
+    );
     switchTab(
       target?.name ?? tabs.find(({ name }) => name === tab)?.name ?? "general",
     );

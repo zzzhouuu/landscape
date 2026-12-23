@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { useDnsConfigStore } from "@/stores/system/dns_config";
 import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
-import { is_mac } from "@/lib/common";
-import { formatMacAddress } from "@/lib/util";
+import { is_mac, normalizeMac } from "@/lib/common";
 import { computed, ref } from "vue";
 import type { FormInst, FormRules } from "naive-ui";
 import { useMessage } from "naive-ui";
@@ -41,12 +40,12 @@ const rules: FormRules = {
 const deviceOptions = computed(() =>
   enrolledDeviceStore.bindings.map((d) => ({
     label: `${d.name} (${d.mac})`,
-    value: d.mac.toLowerCase(),
+    value: normalizeMac(d.mac),
   })),
 );
 
 function setExemptDevices(values: string[]) {
-  const macs = values.map((v) => formatMacAddress(v.trim()).toLowerCase());
+  const macs = values.map(normalizeMac);
   if (!macs.every(is_mac)) message.error(t("device.mac_invalid"));
   dnsStore.guard.exemptDevices = [...new Set(macs.filter(is_mac))];
 }

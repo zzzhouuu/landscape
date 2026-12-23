@@ -1348,8 +1348,24 @@ mod tests {
             assert_eq!((report.redirect_id, report.rule_id), (block_id, Some(rule.id)));
             assert!(report.records.unwrap().is_empty());
 
-            handler.renew_redirect_rules(RedirectEngine::default()).await;
+            // Allowing either the queried name or the alias target lets it through.
             let queries = server.queries();
+            for allowed in [req.domain.raw().to_string(), alias.to_ascii()] {
+                let block = test_static_redirect_rule(&alias.to_ascii(), vec![], 60);
+                let allow = DNSRedirectRuntimeRule {
+                    answer_mode: DnsRedirectAnswerMode::Allow,
+                    ..test_static_redirect_rule(&allowed, vec![], 60)
+                };
+                let (redirects, _) =
+                    DnsRequestHandler::test_engines_from_legacy(ChainDnsServerInitInfo {
+                        redirect_rules: vec![block, allow],
+                        ..Default::default()
+                    });
+                handler.renew_redirect_rules(redirects).await;
+                assert_eq!(wire_answer(&handler, &req).await.answers.len(), 1);
+            }
+
+            handler.renew_redirect_rules(RedirectEngine::default()).await;
             assert_eq!(wire_answer(&handler, &req).await.answers.len(), 1);
             assert_eq!(server.queries(), queries);
         }

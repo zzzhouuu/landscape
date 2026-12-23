@@ -60,11 +60,16 @@ const answerModeOptions = computed(() => [
     label: t("dns.redirect_edit.answer_mode_all_local_ips"),
     value: "all_local_ips",
   },
+  {
+    label: t("dns.redirect_edit.answer_mode_allow"),
+    value: "allow",
+  },
 ]);
 
 const isAllLocalIpsMode = computed(
   () => rule.value?.answer_mode === "all_local_ips",
 );
+const isAllowMode = computed(() => rule.value?.answer_mode === "allow");
 
 onMounted(async () => {
   await search_flows();
@@ -116,6 +121,7 @@ async function saveRule() {
     try {
       await formRef.value?.validate();
       commit_spin.value = true;
+      if (isAllowMode.value) rule.value.result_info = [];
       if (props.rule_id) {
         await update_dns_redirect(props.rule_id, rule.value);
       } else {
@@ -195,11 +201,11 @@ async function append_import_rules() {
         <!-- <n-form-item-gi label="优先级" :span="4">
           <n-input-number v-model:value="rule.index" clearable />
         </n-form-item-gi> -->
-        <n-form-item-gi :span="3" :label="t('common.name')">
+        <n-form-item-gi :span="isAllowMode ? 4 : 3" :label="t('common.name')">
           <n-input v-model:value="rule.name" />
         </n-form-item-gi>
 
-        <n-form-item-gi :span="1">
+        <n-form-item-gi v-if="!isAllowMode" :span="1">
           <template #label>
             <Notice>
               {{ t("dns.redirect_edit.block_metadata_queries") }}
@@ -245,6 +251,7 @@ async function append_import_rules() {
         </n-form-item-gi>
 
         <n-form-item-gi
+          v-if="!isAllowMode"
           :span="4"
           :label="t('dns.redirect_edit.redirect_result')"
           path="result_info"

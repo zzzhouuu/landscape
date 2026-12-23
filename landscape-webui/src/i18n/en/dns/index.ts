@@ -63,6 +63,7 @@ export default {
     answer_mode: "Answer mode",
     answer_mode_static_ips: "Static IP list",
     answer_mode_all_local_ips: "All local IPs",
+    answer_mode_allow: "Allow (exempt from block rules)",
     block_metadata_queries: "Deny metadata",
     block_metadata_queries_desc_1:
       "When enabled (default), NS/SOA/TXT/MX/CAA queries matching this rule are intercepted too.",
@@ -200,6 +201,7 @@ export default {
     answer_mode: "Answer mode",
     answer_mode_static_ips: "Static IP list",
     answer_mode_all_local_ips: "All local IPs",
+    answer_mode_allow: "Allow (exempt from block rules)",
     block_metadata_queries: "Metadata queries",
     block_metadata_queries_on: "Intercepted",
     block_metadata_queries_off: "Passed through",

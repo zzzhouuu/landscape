@@ -16,9 +16,7 @@ const emit = defineEmits(["refresh"]);
 
 const show_edit_modal = ref(false);
 const answerModeText = computed(() =>
-  props.rule.answer_mode === "all_local_ips"
-    ? t("dns.redirect_card.answer_mode_all_local_ips")
-    : t("dns.redirect_card.answer_mode_static_ips"),
+  t(`dns.redirect_card.answer_mode_${props.rule.answer_mode}`),
 );
 const blockMetadataQueriesText = computed(() =>
   props.rule.block_metadata_queries !== false
@@ -68,12 +66,16 @@ async function del() {
       </n-descriptions-item>
 
       <n-descriptions-item
+        v-if="rule.answer_mode !== 'allow'"
         :label="t('dns.redirect_card.block_metadata_queries')"
       >
         {{ blockMetadataQueriesText }}
       </n-descriptions-item>
 
-      <n-descriptions-item :label="t('dns.redirect_card.response_info')">
+      <n-descriptions-item
+        v-if="rule.answer_mode !== 'allow'"
+        :label="t('dns.redirect_card.response_info')"
+      >
         <n-flex v-if="rule.answer_mode === 'all_local_ips'">
           <span style="min-height: 28px">{{
             t("dns.redirect_card.response_all_local_ips")

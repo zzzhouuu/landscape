@@ -133,7 +133,15 @@ impl<'a> ResolveChain<'a> {
     /// The block rule claiming an alias in the answer. Trackers hide behind
     /// first-party names that are aliases of a blocked one. Checked when the
     /// answer is served, so the cache is not affected by rule changes.
-    fn blocked_alias(&self, records: &[Record], query_type: RecordType) -> Option<RedirectAnswer> {
+    fn blocked_alias(
+        &self,
+        domain: &ParsedDomain,
+        records: &[Record],
+        query_type: RecordType,
+    ) -> Option<RedirectAnswer> {
+        if self.runtime.redirect_engine.is_allowed(domain) {
+            return None;
+        }
         records
             .iter()
             .filter_map(|record| match &record.data {
@@ -185,7 +193,7 @@ impl<'a> ResolveChain<'a> {
             let filtered = is_type_filtered(query_type, &filter);
             // Filtered queries never go upstream, so there is nothing to refresh.
             let stale = stale && !filtered;
-            if let Some(block) = self.blocked_alias(&dns.records, query_type) {
+            if let Some(block) = self.blocked_alias(domain, &dns.records, query_type) {
                 let code = block.response_code();
                 let blocked = DnsQueryAnswer::local(block.records, block.outcome, code);
                 return Resolution::Answered(DnsQueryAnswer { stale, ..blocked });
@@ -250,7 +258,7 @@ impl<'a> ResolveChain<'a> {
                 CacheWritePolicy::Write { query_filtered: false },
             )
             .await;
-        if let Some(block) = self.blocked_alias(&dns.records, query_type) {
+        if let Some(block) = self.blocked_alias(domain, &dns.records, query_type) {
             let code = block.response_code();
             return DnsQueryAnswer::local(block.records, block.outcome, code);
         }
@@ -313,7 +321,7 @@ impl<'a> ResolveChain<'a> {
                 // shows what a client would currently see.
                 let answer =
                     self.stage_rule(domain, query_type, resolver, CacheWritePolicy::ReadOnly).await;
-                if let Some(block) = self.blocked_alias(&answer.records, query_type) {
+                if let Some(block) = self.blocked_alias(domain, &answer.records, query_type) {
                     report_block(&mut result, block);
                     return result;
                 }
@@ -408,7 +416,7 @@ impl<'a> ResolveChain<'a> {
         let answer = self
             .stage_rule(domain, query_type, resolver, CacheWritePolicy::Write { query_filtered })
             .await;
-        if let Some(block) = self.blocked_alias(&answer.records, query_type) {
+        if let Some(block) = self.blocked_alias(domain, &answer.records, query_type) {
             self.runtime.cache.refresh_marks();
             report_block(&mut result, block);
             return Ok(result);

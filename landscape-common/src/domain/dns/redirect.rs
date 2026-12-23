@@ -32,6 +32,8 @@ pub enum DnsRedirectAnswerMode {
     #[default]
     StaticIps,
     AllLocalIps,
+    /// Exempts the matched names from every block rule of the same flow.
+    Allow,
 }
 
 impl DnsRedirectAnswerMode {
@@ -39,12 +41,14 @@ impl DnsRedirectAnswerMode {
         match self {
             Self::StaticIps => "static_ips",
             Self::AllLocalIps => "all_local_ips",
+            Self::Allow => "allow",
         }
     }
 
     pub fn from_db_value(value: &str) -> Self {
         match value {
             "all_local_ips" => Self::AllLocalIps,
+            "allow" => Self::Allow,
             _ => Self::StaticIps,
         }
     }
@@ -102,3 +106,16 @@ impl LandscapeDBStore<Uuid> for DNSRedirectRule {
 }
 
 crate::impl_trivial_validatable!(DNSRedirectRule);
+
+#[cfg(test)]
+mod tests {
+    use super::DnsRedirectAnswerMode::{self, AllLocalIps, Allow, StaticIps};
+
+    /// A mode read back as `StaticIps` without addresses would block its names.
+    #[test]
+    fn answer_modes_survive_the_database() {
+        for mode in [StaticIps, AllLocalIps, Allow] {
+            assert_eq!(DnsRedirectAnswerMode::from_db_value(mode.as_str()), mode);
+        }
+    }
+}

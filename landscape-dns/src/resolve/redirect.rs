@@ -44,11 +44,18 @@ fn is_pass_through_query_type(query_type: RecordType) -> bool {
 #[derive(Debug, Default)]
 pub struct RedirectEngine {
     rules: Vec<DNSRedirectRuntime>,
+    /// Checked before a block rule applies, whatever their order.
+    allow_rules: Vec<DNSRedirectRuntime>,
 }
 
 impl RedirectEngine {
     pub fn new(rules: Vec<DNSRedirectRuntime>) -> Self {
-        Self { rules }
+        let (allow_rules, rules) = rules.into_iter().partition(DNSRedirectRuntime::is_allow);
+        Self { rules, allow_rules }
+    }
+
+    pub fn is_allowed(&self, domain: &ParsedDomain) -> bool {
+        self.allow_rules.iter().any(|rule| rule.is_match(domain))
     }
 
     pub fn lookup(
@@ -59,6 +66,9 @@ impl RedirectEngine {
     ) -> Option<RedirectAnswer> {
         for rule in &self.rules {
             if !rule.is_match(domain) {
+                continue;
+            }
+            if rule.is_block() && self.is_allowed(domain) {
                 continue;
             }
 
@@ -255,6 +265,26 @@ mod tests {
             assert!(answer.records.is_empty(), "{ty:?} should be blocked");
             assert_eq!(answer.outcome, DnsOutcome::Block);
         }
+    }
+
+    #[test]
+    fn allow_rule_exempts_names_from_block_rules_only() {
+        let allow = || {
+            let mut rule = static_rule(vec![], true);
+            rule.answer_mode = DnsRedirectAnswerMode::Allow;
+            rule
+        };
+        let block = || static_rule(vec![], true);
+        let nas = || static_rule(vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5))], true);
+        let lookup = |rules| {
+            let answer = RedirectEngine::new(rules).lookup(&pd("example.com"), RecordType::A, None);
+            answer.map(|answer| answer.outcome)
+        };
+
+        assert_eq!(lookup(vec![block()]), Some(DnsOutcome::Block));
+        assert_eq!(lookup(vec![block(), allow()]), None);
+        assert_eq!(lookup(vec![allow(), block(), nas()]), Some(DnsOutcome::Local));
+        assert_eq!(lookup(vec![allow()]), None);
     }
 
     #[test]

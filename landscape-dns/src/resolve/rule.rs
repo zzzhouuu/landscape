@@ -113,6 +113,10 @@ impl DNSRedirectRuntime {
         matches!(self.answer_mode, DnsRedirectAnswerMode::StaticIps) && self.result_info.is_empty()
     }
 
+    pub fn is_allow(&self) -> bool {
+        matches!(self.answer_mode, DnsRedirectAnswerMode::Allow)
+    }
+
     pub fn uses_local_answer_provider(&self) -> bool {
         matches!(self.answer_mode, DnsRedirectAnswerMode::AllLocalIps)
     }

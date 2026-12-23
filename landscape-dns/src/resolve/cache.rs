@@ -28,6 +28,10 @@ use super::{answer::DnsAnswer, rule::DNSResolveRuntime};
 /// still served and a later query retries the refresh.
 const MAX_CONCURRENT_REFRESHES: usize = 256;
 
+/// How long a failed lookup is remembered (RFC 9520), so that client retries
+/// do not each wait for an upstream that just failed.
+const FAILURE_TTL: Duration = Duration::from_secs(5);
+
 #[derive(Clone, Debug)]
 pub(crate) struct CacheDNSItem {
     pub answer: DnsAnswer,
@@ -224,6 +228,7 @@ pub(crate) struct CacheHandle {
     cache: DNSCache,
     expiry: CacheExpiry,
     refreshing: Arc<DashSet<CacheKey>>,
+    failures: Cache<CacheKey, ResponseCode>,
     /// Kept in step with `cache` by its eviction listener.
     claims: Arc<Mutex<MarkClaims>>,
     runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
@@ -268,6 +273,10 @@ impl CacheHandle {
                 .build(),
             expiry,
             refreshing: Arc::default(),
+            failures: Cache::builder()
+                .max_capacity(config.cache_capacity.into())
+                .time_to_live(FAILURE_TTL)
+                .build(),
             claims,
             runtime_config,
             flow_id,
@@ -282,14 +291,16 @@ impl CacheHandle {
     }
 
     /// Claims the refresh of one entry. Returns `None` while another refresh
-    /// of it is running or too many are in flight.
+    /// of it is running, just after one failed, or when too many are in flight.
     pub fn begin_refresh(
         &self,
         domain: &ParsedDomain,
         query_type: RecordType,
     ) -> Option<RefreshGuard> {
         let key = (domain.raw_arc().clone(), query_type);
-        if self.refreshing.len() >= MAX_CONCURRENT_REFRESHES || !self.refreshing.insert(key.clone())
+        if self.failures.contains_key(&key)
+            || self.refreshing.len() >= MAX_CONCURRENT_REFRESHES
+            || !self.refreshing.insert(key.clone())
         {
             return None;
         }
@@ -405,8 +416,33 @@ impl CacheHandle {
         Some(CacheHit { answer, filter: item.filter.clone(), stale })
     }
 
+    pub async fn record_failure(
+        &self,
+        domain: &ParsedDomain,
+        query_type: RecordType,
+        code: ResponseCode,
+    ) {
+        self.failures.insert((domain.raw_arc().clone(), query_type), code).await;
+    }
+
+    /// The response code of a lookup that failed moments ago.
+    pub async fn recent_failure(
+        &self,
+        domain: &ParsedDomain,
+        query_type: RecordType,
+    ) -> Option<ResponseCode> {
+        self.failures.get(&(domain.raw_arc().clone(), query_type)).await
+    }
+
+    #[cfg(test)]
+    pub fn forget_failures(&self) {
+        self.failures.invalidate_all();
+    }
+
     pub async fn invalidate(&self, domain: &ParsedDomain, query_type: RecordType) {
-        self.cache.invalidate(&(domain.raw_arc().clone(), query_type)).await;
+        let key = (domain.raw_arc().clone(), query_type);
+        self.failures.invalidate(&key).await;
+        self.cache.invalidate(&key).await;
     }
 
     /// Invalidates the entry only when it exists; returns whether it did.
@@ -416,6 +452,7 @@ impl CacheHandle {
         query_type: RecordType,
     ) -> bool {
         let key = (domain.raw_arc().clone(), query_type);
+        self.failures.invalidate(&key).await;
         if self.cache.get(&key).await.is_none() {
             return false;
         }
@@ -454,6 +491,7 @@ impl CacheHandle {
             matched_rule_order,
         });
         let key = (domain_key, query_type);
+        self.failures.invalidate(&key).await;
         if min_ttl == 0 {
             // Not cacheable, but the client still connects to these addresses,
             // so they need their marks below.

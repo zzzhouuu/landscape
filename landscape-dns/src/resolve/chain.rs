@@ -122,7 +122,10 @@ impl<'a> ResolveChain<'a> {
                     answer.clone(),
                 ));
             }
-            _ => {}
+            CacheWritePolicy::Write { query_filtered: false } => {
+                self.runtime.cache.record_failure(domain, query_type, answer.response_code).await;
+            }
+            CacheWritePolicy::ReadOnly => {}
         }
         answer
     }
@@ -197,6 +200,14 @@ impl<'a> ResolveChain<'a> {
             return Resolution::Answered(DnsQueryAnswer {
                 dns: DnsAnswer::new(vec![], ResponseCode::NoError),
                 outcome: DnsOutcome::Filter,
+                authoritative: false,
+                stale: false,
+            });
+        }
+        if let Some(code) = self.runtime.cache.recent_failure(domain, query_type).await {
+            return Resolution::Answered(DnsQueryAnswer {
+                dns: DnsAnswer::new(vec![], code),
+                outcome: DnsOutcome::Error,
                 authoritative: false,
                 stale: false,
             });

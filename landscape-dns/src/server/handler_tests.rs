@@ -1222,6 +1222,40 @@ mod tests {
                 wait_for_refreshes(&handler).await;
                 assert!(server.queries() > queries);
                 queries = server.queries();
+
+                // Not right away, though.
+                assert_eq!(addr(&wire_answer(&handler, &req).await), OLD_ADDR.to_string());
+                wait_for_refreshes(&handler).await;
+                assert_eq!(server.queries(), queries);
+                handler.snapshot.load_full().cache.forget_failures();
+            }
+        }
+
+        #[tokio::test]
+        async fn failed_lookup_is_remembered_until_it_expires_or_is_refreshed() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            let handler = handler_for(&server, true);
+            let req = request();
+            for clear_by_refresh in [false, true] {
+                server.push_udp(ScriptedAction::Code(ResponseCode::ServFail));
+                let failed = wire_answer(&handler, &req).await;
+                assert_eq!(failed.metadata.response_code, ResponseCode::ServFail);
+                let queries = server.queries();
+                let again = handler.resolve_query(&req.domain, RecordType::A).await;
+                assert_eq!(again.dns.response_code, ResponseCode::ServFail);
+                assert_eq!(again.outcome, DnsOutcome::Error);
+                assert_eq!(server.queries(), queries);
+
+                if clear_by_refresh {
+                    handler.refresh_cache_entry(&req.domain, RecordType::A, false).await.unwrap();
+                } else {
+                    handler.snapshot.load_full().cache.forget_failures();
+                }
+                assert_eq!(addr(&wire_answer(&handler, &req).await), "1.2.3.4");
+                handler.snapshot.load_full().cache.invalidate(&req.domain, RecordType::A).await;
             }
         }
 

@@ -11,9 +11,9 @@ use landscape_common::domain::geo::{
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AdguardRule {
-    /// `Regex` stands for a hostname with `*` wildcards.
+    /// `Regex` stands for a hostname with `*` wildcards or a `/pattern/`.
     pub match_type: DomainMatchType,
-    /// The hostname as written in the list, in lowercase.
+    /// As written in the list; hostnames are in lowercase.
     pub value: String,
 }
 
@@ -27,6 +27,7 @@ impl AdguardRule {
     /// What every matched name ends with.
     fn tail(&self) -> &str {
         match self.match_type {
+            DomainMatchType::Regex if self.value.starts_with('/') => "",
             DomainMatchType::Regex => self.value.rsplit('*').next().unwrap_or_default(),
             _ => &self.value,
         }
@@ -34,7 +35,11 @@ impl AdguardRule {
 
     fn into_site_config(self, attributes: HashSet<String>) -> GeoSiteFileConfig {
         let value = match self.match_type {
-            DomainMatchType::Regex => wildcard_to_regex(&self.value),
+            DomainMatchType::Regex => match self.value.strip_prefix('/') {
+                // Names are matched in lowercase.
+                Some(pattern) => format!("(?i){}", pattern.trim_end_matches('/')),
+                None => wildcard_to_regex(&self.value),
+            },
             _ => self.value,
         };
         GeoSiteFileConfig { match_type: self.match_type, value, attributes }
@@ -59,6 +64,8 @@ pub struct AdguardNegativeRules {
     exceptions: Vec<AdguardRule>,
     /// Blocking rules turned off by `$badfilter`.
     disabled: HashSet<AdguardRule>,
+    /// Whether the list holds anything but `@@` rules.
+    has_other_rules: bool,
 }
 
 fn adguard_modifier_name(modifier: &str) -> Option<String> {
@@ -189,15 +196,37 @@ fn parse_bare_domain_rule(line: &str) -> Option<(&str, Option<&str>)> {
 
     // Without `||`, a pattern such as `*.zip` may be meant for a file name.
     let is_bare_wildcard = || {
-        let tail = domain.rsplit('*').next().unwrap_or_default().trim_start_matches('.');
+        let tail = domain
+            .trim_end_matches('*')
+            .rsplit('*')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('.');
         is_valid_wildcard(domain) && tail.contains('.')
     };
     if is_bare_domain(domain) || is_bare_wildcard() { Some((domain, modifiers)) } else { None }
 }
 
+/// Parse a `/pattern/` rule. A pattern with a slash is meant for a URL.
+fn parse_adguard_regex_rule(line: &str) -> Option<(AdguardRule, Option<&str>)> {
+    let (pattern, rest) = line.strip_prefix('/')?.rsplit_once('/')?;
+    if pattern.is_empty() || pattern.contains('/') {
+        return None;
+    }
+    let modifiers = if rest.is_empty() { None } else { Some(rest.strip_prefix('$')?) };
+    let rule = AdguardRule {
+        match_type: DomainMatchType::Regex,
+        value: format!("/{pattern}/"),
+    };
+    Some((rule, modifiers))
+}
+
 /// Parse a negative rule that covers whole hostnames. Rules narrowed by a path
 /// or by a request-context modifier have no DNS equivalent and yield `None`.
 fn parse_adguard_hostname_rule(line: &str) -> Option<AdguardRule> {
+    if let Some((rule, modifiers)) = parse_adguard_regex_rule(line) {
+        return modifiers.is_none_or(modifiers_are_dns_safe).then_some(rule);
+    }
     let (anchored, line) = if let Some(rest) = line.strip_prefix("||") {
         (false, rest)
     } else if let Some(rest) = line.strip_prefix('|') {
@@ -226,7 +255,9 @@ fn is_valid_wildcard(pattern: &str) -> bool {
         && pattern.contains('.')
         && pattern.len() <= 253
         && pattern.bytes().any(|b| b.is_ascii_alphanumeric())
-        && pattern.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'*' | b'.' | b'-'))
+        && pattern
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'*' | b'.' | b'-' | b'_'))
         && pattern
             .split('.')
             .all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
@@ -250,10 +281,9 @@ fn is_valid_dns_domain(line: &str) -> bool {
             return false;
         }
 
-        let bytes = label.as_bytes();
-        bytes[0].is_ascii_alphanumeric()
-            && bytes[bytes.len() - 1].is_ascii_alphanumeric()
-            && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     })
 }
 
@@ -306,9 +336,11 @@ fn adguard_exception_applies(rule: &AdguardRule, exception: &AdguardRule) -> boo
 /// - Hostnames with `*` (e.g. `||*.example.com^`) -> Regex match
 /// - `@@...` -> removes the rules it fully covers; an exception for part of a
 ///   kept rule is emitted with [`GEO_SITE_EXCEPTION_ATTRIBUTE`]
+/// - A list of nothing but `@@` rules -> the names they cover, for allow rules
+/// - `/pattern/` without a slash inside -> Regex match
 /// - `$badfilter` -> removes the rule it repeats
 /// - Rules with paths -> skipped
-/// - Cosmetic/regex rules -> skipped
+/// - Cosmetic rules -> skipped
 /// - Comments (`!`/`#`) and rules shorter than 4 chars -> skipped
 pub fn parse_adguard_rules(contents: &[u8]) -> Vec<GeoSiteFileConfig> {
     parse_adguard_rules_with(contents, &|| false).unwrap_or_default()
@@ -358,6 +390,8 @@ where
             Some(pattern) => (true, pattern),
             None => (false, line),
         };
+        // `[Adblock Plus 2.0]` is a header.
+        negative_rules.has_other_rules |= !exception && !line.starts_with('[');
         let badfilter = line_contains_badfilter(pattern);
         if !exception && !badfilter {
             continue;
@@ -397,19 +431,24 @@ pub struct AdguardRuleStream<R, F> {
 
 pub fn stream_adguard_rules<R, F>(
     reader: R,
-    negative_rules: AdguardNegativeRules,
+    mut negative_rules: AdguardNegativeRules,
     should_stop: F,
 ) -> AdguardRuleStream<R, F>
 where
     R: BufRead,
     F: Fn() -> bool,
 {
+    let pending = if negative_rules.has_other_rules {
+        VecDeque::new()
+    } else {
+        std::mem::take(&mut negative_rules.exceptions).into()
+    };
     AdguardRuleStream {
         reader,
         negative_rules,
         partial_exceptions: HashSet::new(),
         seen: HashSet::new(),
-        pending: VecDeque::new(),
+        pending,
         should_stop,
         line_bytes: Vec::new(),
         finished: false,
@@ -431,7 +470,7 @@ where
             }
 
             while let Some(candidate) = self.pending.pop_front() {
-                let AdguardNegativeRules { exceptions, disabled } = &self.negative_rules;
+                let AdguardNegativeRules { exceptions, disabled, .. } = &self.negative_rules;
                 if disabled.contains(&candidate)
                     || exceptions.iter().any(|rule| adguard_rule_covers(rule, &candidate))
                 {
@@ -510,8 +549,9 @@ fn parse_adguard_candidate_line(line: &str) -> Vec<AdguardRule> {
     if line.contains("##") || line.contains("#@#") || line.contains("#?#") {
         return Vec::new();
     }
-    if line.starts_with('/') && line.ends_with('/') && line.len() > 2 {
-        return Vec::new();
+    if let Some((rule, modifiers)) = parse_adguard_regex_rule(line) {
+        let applies = modifiers.is_none_or(modifiers_are_dns_safe);
+        return if applies { vec![rule] } else { Vec::new() };
     }
 
     let hosts_domains = parse_hosts_line_domains(line);
@@ -717,7 +757,7 @@ bare-image.com$image
     }
 
     #[test]
-    fn parse_adguard_skips_cosmetic_and_regex_rules() {
+    fn parse_adguard_skips_cosmetic_and_url_regex_rules() {
         let input = b"example.com##.ad-banner
 example.com#@#.whitelisted
 /example\\.com\\/ads\\/
@@ -849,8 +889,8 @@ user@domain.com
 example..com
 -example.com
 example-.com
-exa_mple.com
 *.zip
+*.zip*
 example.com.
 example.com|$important
 valid-example.com
@@ -865,7 +905,6 @@ sub.valid-example.com
         assert!(!domains.contains(&"example..com"));
         assert!(!domains.contains(&"-example.com"));
         assert!(!domains.contains(&"example-.com"));
-        assert!(!domains.contains(&"exa_mple.com"));
         assert!(!domains.contains(&"example.com."));
         assert!(!domains.contains(&"example.com|$important"));
     }
@@ -913,6 +952,63 @@ sub.valid-example.com
                 r"(^|\.)ad\.[a-z0-9_.-]*$",
             ]
         );
+    }
+
+    #[test]
+    fn parse_adguard_keeps_hostname_regexes() {
+        let (blocks, exceptions) = parse(
+            r"/^(.+)-p2p\.(video|live)-CDN\.com$/
+/pcdn.*test\.com/$important
+/tracker[0-9]\.com/$third-party
+/off\.com/
+/off\.com/$badfilter
+/ads/banner/
+//
+||plain.test^
+@@/^ok[0-9]\.plain\.test$/",
+        );
+        assert_eq!(
+            blocks,
+            [
+                r"Regex:(?i)^(.+)-p2p\.(video|live)-CDN\.com$",
+                r"Regex:(?i)pcdn.*test\.com",
+                "Domain:plain.test"
+            ]
+        );
+        assert_eq!(exceptions, [r"Regex:(?i)^ok[0-9]\.plain\.test$"]);
+    }
+
+    #[test]
+    fn parse_adguard_keeps_trailing_wildcards_and_underscores() {
+        let (blocks, _) = parse(
+            "*-ad.sm.cn*\n||dl_dir.example.com^\n||_sips._tcp.example.com^\n\
+             ||up_*.example.com^\n0.0.0.0 host_1.example.com",
+        );
+        assert_eq!(
+            blocks,
+            [
+                r"Regex:-ad\.sm\.cn[a-z0-9_.-]*$",
+                "Domain:dl_dir.example.com",
+                "Domain:_sips._tcp.example.com",
+                r"Regex:(^|\.)up_[a-z0-9_.-]*\.example\.com$",
+                "Full:host_1.example.com"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_of_exceptions_only_yields_the_names_it_allows() {
+        let allow_list = "[Adblock Plus 2.0]\n! Title: allow\n@@||a.com^\n@@||a.com^$important\n\
+             @@|b.com^|\n@@||img*.c.com^\n@@||d.com/path\n@@||e.com^$domain=x.com\n\
+             @@||f.com^\n@@||f.com^$badfilter";
+        let names = ["Domain:a.com", "Full:b.com", r"Regex:(^|\.)img[a-z0-9_.-]*\.c\.com$"];
+        assert_eq!(parse(allow_list), (names.map(String::from).to_vec(), vec![]));
+
+        // A blocking list must never turn its exceptions into blocked names,
+        // even when none of its own rules can be used.
+        for other in ["||z.com/ads^", "z.com##.ad", "||z.com^$script", "||z.com^$badfilter"] {
+            assert_eq!(parse(&format!("{allow_list}\n{other}")), (vec![], vec![]), "{other}");
+        }
     }
 
     #[test]
@@ -976,13 +1072,13 @@ sub.valid-example.com
     #[test]
     fn parse_adguard_skips_unparseable_exception_rules() {
         let input = b"||example.com^
-@@/example\\.com/
+@@/example\\.com\\/ads/
 ||other.example.com^
 ";
         let result = parse_adguard_rules(input);
         let domains: Vec<&str> = result.iter().map(|d| d.value.as_str()).collect();
 
-        // Unparseable exceptions (regex, etc.) are skipped silently;
+        // Unparseable exceptions (URL patterns, etc.) are skipped silently;
         // they no longer drop everything.
         assert_eq!(domains, vec!["example.com", "other.example.com"]);
     }

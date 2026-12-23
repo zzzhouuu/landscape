@@ -899,3 +899,17 @@ async fn geo_picker_attributes_are_distinct_and_scoped_to_the_entry() {
         .unwrap();
     assert_eq!(attrs, ["aaa", "bbb"]);
 }
+
+/// A RegexSet over its size limit would silently drop every regex rule.
+#[test]
+fn matcher_holds_a_large_wildcard_list() {
+    let rules = (0..5000)
+        .map(|i| {
+            let value = format!(r"(^|\.)ads{i}[a-z0-9_.-]*\.shop{i}\.example\.com$");
+            domain_rule(DomainMatchType::Regex, &value)
+        })
+        .collect();
+    let matcher = DomainMatcher::new(rules);
+    assert!(matcher.is_match_normalized(&norm("x.ads42-a.b.shop42.example.com")));
+    assert!(!matcher.is_match_normalized(&norm("x.ads42-a.b.shop43.example.com")));
+}

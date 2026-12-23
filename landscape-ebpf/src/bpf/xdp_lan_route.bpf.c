@@ -689,9 +689,7 @@ int xdp_route4_lan_ingress(struct xdp_md *ctx) {
 
     u32 guard = dns_guard_flags();
     if (unlikely(guard)) {
-        int action = dns_guard4(guard, &context);
-        if (action != DNS_GUARD_NONE && dns_guard_exempt(ctx_data(ctx), ctx_data_end(ctx)))
-            action = DNS_GUARD_NONE;
+        int action = dns_guard_check4(guard, &context, ctx_data(ctx), ctx_data_end(ctx));
         if (action == DNS_GUARD_DROP) return XDP_DROP;
         // TC marks the packet for local delivery.
         if (action == DNS_GUARD_LOCAL) return XDP_PASS;
@@ -739,9 +737,7 @@ int xdp_route6_lan_ingress(struct xdp_md *ctx) {
 
     u32 guard = dns_guard_flags();
     if (unlikely(guard)) {
-        int action = dns_guard6(guard, &context);
-        if (action != DNS_GUARD_NONE && dns_guard_exempt(ctx_data(ctx), ctx_data_end(ctx)))
-            action = DNS_GUARD_NONE;
+        int action = dns_guard_check6(guard, &context, ctx_data(ctx), ctx_data_end(ctx));
         if (action == DNS_GUARD_DROP) return XDP_DROP;
         // TC marks the packet for local delivery.
         if (action == DNS_GUARD_LOCAL) return XDP_PASS;

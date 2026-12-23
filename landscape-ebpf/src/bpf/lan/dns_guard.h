@@ -6,6 +6,7 @@
 #include <bpf/bpf_helpers.h>
 
 #include "base/landscape.h"
+#include "base/mark.h"
 #include "route/route_common.h"
 #include "route/route4_context.h"
 #include "route/route6_context.h"
@@ -20,7 +21,7 @@
 
 // Matched by the policy route that delivers the packet to this host. Must
 // equal LOCAL_DNS_MARK in landscape-common.
-#define LOCAL_DNS_MARK (4U << 24)
+#define LOCAL_DNS_MARK ((u32)MARK_TYPE_LOCAL_DNS << 24)
 
 enum dns_guard_action {
     DNS_GUARD_NONE = 0,
@@ -69,8 +70,7 @@ static __always_inline u32 dns_guard_flags(void) {
 static __always_inline bool dns_guard_public4(u32 ip) {
     return !((ip >> 24) == 10 || (ip >> 24) == 127 || (ip >> 20) == (IP4(172, 16, 0, 0) >> 20) ||
              (ip >> 16) == (IP4(192, 168, 0, 0) >> 16) ||
-             (ip >> 16) == (IP4(169, 254, 0, 0) >> 16) ||
-             (ip >> 22) == (IP4(100, 64, 0, 0) >> 22));
+             (ip >> 16) == (IP4(169, 254, 0, 0) >> 16) || (ip >> 22) == (IP4(100, 64, 0, 0) >> 22));
 }
 
 // Public resolvers that also serve DoH on 443. Their hostnames are listed in
@@ -116,8 +116,7 @@ static __always_inline bool dns_guard_resolver6(const struct in6_addr *ip) {
     case 0x262000fe:  // Quad9
         return b == 0 && c == 0 && (d == 0xfe || d == 0x9);
     case 0x26200119:  // OpenDNS
-        return (b == 0x00350000 || b == 0x00530000) && c == 0 &&
-               (d == 0x35 || d == 0x53);
+        return (b == 0x00350000 || b == 0x00530000) && c == 0 && (d == 0x35 || d == 0x53);
     case 0x2a1050c0:  // AdGuard
         return b == 0 && c == 0 && (d == 0x0ad100ff || d == 0x0ad200ff);
     case 0x24003200:  // AliDNS
@@ -172,9 +171,23 @@ static __noinline int dns_guard6(u32 flags, const struct route6_context *context
     struct route6_lan_key key = {.prefixlen = 128};
     COPY_ADDR_FROM(key.addr.in6_u.u6_addr8, context->daddr.in6_u.u6_addr8);
     const struct route6_lan_info *lan = bpf_map_lookup_elem(&rt6_lan_map, &key);
-    if (lan && (lan->route_type != ROUTE_TYPE_WAN || ip_addr_equal_in6(&lan->addr, &context->daddr)))
+    if (lan &&
+        (lan->route_type != ROUTE_TYPE_WAN || ip_addr_equal_in6(&lan->addr, &context->daddr)))
         return DNS_GUARD_NONE;
     return action;
+}
+
+// `flags` comes from dns_guard_flags() and is not zero.
+static __always_inline int dns_guard_check4(u32 flags, const struct route4_context *context,
+                                            const void *data, const void *data_end) {
+    int action = dns_guard4(flags, context);
+    return action != DNS_GUARD_NONE && dns_guard_exempt(data, data_end) ? DNS_GUARD_NONE : action;
+}
+
+static __always_inline int dns_guard_check6(u32 flags, const struct route6_context *context,
+                                            const void *data, const void *data_end) {
+    int action = dns_guard6(flags, context);
+    return action != DNS_GUARD_NONE && dns_guard_exempt(data, data_end) ? DNS_GUARD_NONE : action;
 }
 
 #undef IP4

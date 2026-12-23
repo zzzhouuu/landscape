@@ -48,14 +48,6 @@ pub(crate) fn set_dns_guard(
 ) -> LdEbpfResult<()> {
     let map = MapHandle::from_pinned_path(&paths.dns_guard_map)?;
     let exempt_map = MapHandle::from_pinned_path(&paths.dns_guard_exempt_map)?;
-    set_dns_guard_with_maps(&map, &exempt_map, config)
-}
-
-pub(crate) fn set_dns_guard_with_maps<M: MapCore>(
-    map: &M,
-    exempt_map: &M,
-    config: &DnsGuardRuntimeConfig,
-) -> LdEbpfResult<()> {
     let mut flags = 0;
     if config.redirect_plain {
         flags |= REDIRECT_PLAIN;
@@ -65,12 +57,9 @@ pub(crate) fn set_dns_guard_with_maps<M: MapCore>(
     }
     // The list only matters while a flag is set. Fill it before the guard starts.
     if flags != 0 {
-        let exempt = config
-            .exempt_devices
-            .iter()
-            .map(|mac| (vec![mac.0, mac.1, mac.2, mac.3, mac.4, mac.5], vec![1]))
-            .collect();
-        apply_raw_map_diff(exempt_map, diff_raw_map(&snapshot_raw_map(exempt_map)?, &exempt))?;
+        let exempt =
+            config.exempt_devices.iter().map(|mac| (mac.octets().to_vec(), vec![1])).collect();
+        apply_raw_map_diff(&exempt_map, diff_raw_map(&snapshot_raw_map(&exempt_map)?, &exempt))?;
     }
     map.update(&0u32.to_ne_bytes(), &flags.to_ne_bytes(), MapFlags::ANY)?;
     Ok(())

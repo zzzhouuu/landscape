@@ -11,13 +11,14 @@
 
 // bits 24-31: mark layout-type tag
 //   Normal = 0, SkipRouteAndStage = 1 (legacy HostDirect), SkipRoute = 2,
-//   SkipAll = 3
+//   SkipAll = 3, LocalDns = 4
 // bits 16-23: trace_mark (reserved for observability, carried by all
 //             layouts, always 0 for now)
 #define MARK_TYPE_NORMAL 0
 #define MARK_TYPE_SKIP_ROUTE_AND_STAGE 1
 #define MARK_TYPE_SKIP_ROUTE 2
 #define MARK_TYPE_SKIP_ALL 3
+#define MARK_TYPE_LOCAL_DNS 4
 
 #define MARK_TYPE_MASK 0xFF000000
 #define FLOW_ACTION_MASK 0x00007F00

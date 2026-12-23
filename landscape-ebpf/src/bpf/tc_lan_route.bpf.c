@@ -116,9 +116,7 @@ static __always_inline int route4_lan_ingress(struct __sk_buff *skb) {
 
     u32 guard = dns_guard_flags();
     if (unlikely(guard)) {
-        int action = dns_guard4(guard, &context);
-        if (action != DNS_GUARD_NONE && dns_guard_exempt(skb_data(skb), skb_data_end(skb)))
-            action = DNS_GUARD_NONE;
+        int action = dns_guard_check4(guard, &context, skb_data(skb), skb_data_end(skb));
         if (action == DNS_GUARD_DROP) return TC_ACT_SHOT;
         if (action == DNS_GUARD_LOCAL) {
             skb_set_mark(skb, LOCAL_DNS_MARK);
@@ -228,9 +226,7 @@ static __always_inline int route6_lan_ingress(struct __sk_buff *skb) {
 
     u32 guard = dns_guard_flags();
     if (unlikely(guard)) {
-        int action = dns_guard6(guard, &context);
-        if (action != DNS_GUARD_NONE && dns_guard_exempt(skb_data(skb), skb_data_end(skb)))
-            action = DNS_GUARD_NONE;
+        int action = dns_guard_check6(guard, &context, skb_data(skb), skb_data_end(skb));
         if (action == DNS_GUARD_DROP) return TC_ACT_SHOT;
         if (action == DNS_GUARD_LOCAL) {
             skb_set_mark(skb, LOCAL_DNS_MARK);

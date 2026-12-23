@@ -30,7 +30,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
 use crate::{
     LandscapeMapPath,
     maps::{
-        dns_guard::set_dns_guard_with_maps,
+        dns_guard::set_dns_guard,
         flow_dns::{create_flow_dns_inner_map_v4, create_flow_dns_inner_map_v6},
         flow_wanip::{
             create_inner_flow_match_map_v4, create_inner_flow_match_map_v6, set_dst_port_marks,
@@ -1511,8 +1511,7 @@ fn dns_guard_takes_over_plain_dns_and_drops_encrypted_dns() {
 
     let pin = isolated_pin_root("dns-guard");
     let maps = init_shared_maps_for_test(&pin);
-    let open = |name| libbpf_rs::MapHandle::from_pinned_path(pin.join(name)).unwrap();
-    let (guard, exempt) = (open("dns_guard_map"), open("dns_guard_exempt_map"));
+    let paths = LandscapeMapPath::from_root(&pin);
     seed_three_dst_ip_flows_v4(&maps.rt4_flow_target_map);
     seed_three_dst_ip_flows_v6(&maps.rt6_flow_target_map);
     let lan = |iface_ip: IpAddr, prefix| LanRouteInfo {
@@ -1558,7 +1557,7 @@ fn dns_guard_takes_over_plain_dns_and_drops_encrypted_dns() {
     };
     let set_with = |redirect_plain, block_encrypted, exempt_devices| {
         let config = DnsGuardRuntimeConfig { redirect_plain, block_encrypted, exempt_devices };
-        set_dns_guard_with_maps(&guard, &exempt, &config).unwrap()
+        set_dns_guard(&paths, &config).unwrap()
     };
     let set = |redirect_plain, block_encrypted| set_with(redirect_plain, block_encrypted, vec![]);
     let forwarded = |pkt: &[u8]| {

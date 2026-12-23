@@ -1,7 +1,10 @@
 use std::{convert::Infallible, sync::Arc, time::Instant};
 
 use arc_swap::ArcSwap;
-use hickory_proto::{op::Message, rr::RecordType};
+use hickory_proto::{
+    op::Message,
+    rr::{Name, RData, Record, RecordType, rdata::SOA},
+};
 use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -33,8 +36,17 @@ use landscape_common::{
     domain::dns::error::DnsServiceError,
     domain::flow::DnsResultSink,
     system::config::CacheRuntimeConfig,
-    system::metric::dns::{DnsMetricEvent, DnsMetricReporter},
+    system::metric::dns::{DnsMetricEvent, DnsMetricReporter, DnsOutcome},
 };
+
+/// How long clients may remember that a name is blocked.
+const BLOCKED_TTL: u32 = 60;
+
+/// Clients only cache an empty answer that comes with an SOA record.
+fn blocked_soa(name: &Name) -> Record {
+    let soa = SOA::new(Name::root(), Name::root(), 1, 1800, 900, 604_800, BLOCKED_TTL);
+    Record::from_rdata(name.clone(), BLOCKED_TTL, RData::SOA(soa))
+}
 
 #[derive(Clone)]
 pub struct DnsRequestHandler {
@@ -233,6 +245,8 @@ impl DnsRequestHandler {
         message.metadata.truncation = dns.truncated;
         if let Some(soa) = dns.soa {
             message.authorities.push(*soa);
+        } else if outcome == DnsOutcome::Block && message.answers.is_empty() {
+            message.authorities.push(blocked_soa(&req.name));
         }
         message
     }

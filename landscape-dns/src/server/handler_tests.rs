@@ -745,6 +745,17 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn blocked_answers_carry_an_soa_so_clients_cache_them() {
+            let block = test_static_redirect_rule("www.example.com", vec![], 60);
+            let handler = make_test_handler(vec![], vec![block]);
+            let answer = wire_answer(&handler, &request()).await;
+            assert!(answer.answers.is_empty());
+            assert_eq!(answer.authorities.len(), 1);
+            let RData::SOA(soa) = &answer.authorities[0].data else { panic!("expected an SOA") };
+            assert_eq!((answer.authorities[0].ttl, soa.minimum), (60, 60));
+        }
+
+        #[tokio::test]
         async fn admin_check_and_refresh_resolve_the_same_name_as_wire_queries() {
             if !mark_supported_or_fail() {
                 return;

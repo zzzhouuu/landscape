@@ -11,38 +11,55 @@ use landscape_common::domain::geo::{
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AdguardRule {
-    /// `Regex` stands for a hostname with `*` wildcards or a `/pattern/`.
-    pub match_type: DomainMatchType,
+    kind: AdguardMatch,
     /// As written in the list; hostnames are in lowercase.
-    pub value: String,
+    value: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum AdguardMatch {
+    Full,
+    Domain,
+    /// A hostname with `*`.
+    Wildcard,
+    Regex,
 }
 
 impl AdguardRule {
     fn domain_or_wildcard(value: &str) -> Self {
-        let match_type =
-            if value.contains('*') { DomainMatchType::Regex } else { DomainMatchType::Domain };
-        Self { match_type, value: value.to_ascii_lowercase() }
+        let kind = if value.contains('*') { AdguardMatch::Wildcard } else { AdguardMatch::Domain };
+        Self { kind, value: value.to_ascii_lowercase() }
+    }
+
+    fn full(value: &str) -> Self {
+        Self {
+            kind: AdguardMatch::Full,
+            value: value.to_ascii_lowercase(),
+        }
+    }
+
+    fn is_pattern(&self) -> bool {
+        matches!(self.kind, AdguardMatch::Wildcard | AdguardMatch::Regex)
     }
 
     /// What every matched name ends with.
     fn tail(&self) -> &str {
-        match self.match_type {
-            DomainMatchType::Regex if self.value.starts_with('/') => "",
-            DomainMatchType::Regex => self.value.rsplit('*').next().unwrap_or_default(),
-            _ => &self.value,
+        match self.kind {
+            AdguardMatch::Regex => "",
+            AdguardMatch::Wildcard => self.value.rsplit('*').next().unwrap_or_default(),
+            AdguardMatch::Full | AdguardMatch::Domain => &self.value,
         }
     }
 
     fn into_site_config(self, attributes: HashSet<String>) -> GeoSiteFileConfig {
-        let value = match self.match_type {
-            DomainMatchType::Regex => match self.value.strip_prefix('/') {
-                // Names are matched in lowercase.
-                Some(pattern) => format!("(?i){}", pattern.trim_end_matches('/')),
-                None => wildcard_to_regex(&self.value),
-            },
-            _ => self.value,
+        let (match_type, value) = match self.kind {
+            AdguardMatch::Full => (DomainMatchType::Full, self.value),
+            AdguardMatch::Domain => (DomainMatchType::Domain, self.value),
+            AdguardMatch::Wildcard => (DomainMatchType::Regex, wildcard_to_regex(&self.value)),
+            // Names are matched in lowercase.
+            AdguardMatch::Regex => (DomainMatchType::Regex, format!("(?i){}", self.value)),
         };
-        GeoSiteFileConfig { match_type: self.match_type, value, attributes }
+        GeoSiteFileConfig { match_type, value, attributes }
     }
 }
 
@@ -166,23 +183,6 @@ fn parse_domain_and_modifiers(line: &str) -> Option<(&str, Option<&str>)> {
     Some((domain, modifiers))
 }
 
-/// Extract domain from `|https://domain|` rules (exact/full match).
-fn parse_adguard_full_rule(line: &str) -> Option<&str> {
-    let line = line.strip_prefix('|')?;
-    let line = line.strip_prefix("https://").or_else(|| line.strip_prefix("http://"))?;
-    let domain = line.strip_suffix('|')?;
-
-    if domain.contains('/') || domain.contains('?') || domain.contains('#') || domain.contains(':')
-    {
-        return None;
-    }
-
-    if is_valid_dns_domain(domain) {
-        return Some(domain);
-    }
-    None
-}
-
 fn parse_bare_domain_rule(line: &str) -> Option<(&str, Option<&str>)> {
     let (domain, modifiers) = match line.split_once('$') {
         Some((domain, modifiers)) => {
@@ -215,8 +215,8 @@ fn parse_adguard_regex_rule(line: &str) -> Option<(AdguardRule, Option<&str>)> {
     }
     let modifiers = if rest.is_empty() { None } else { Some(rest.strip_prefix('$')?) };
     let rule = AdguardRule {
-        match_type: DomainMatchType::Regex,
-        value: format!("/{pattern}/"),
+        kind: AdguardMatch::Regex,
+        value: pattern.to_string(),
     };
     Some((rule, modifiers))
 }
@@ -242,10 +242,7 @@ fn parse_adguard_hostname_rule(line: &str) -> Option<AdguardRule> {
     if !anchored {
         return Some(AdguardRule::domain_or_wildcard(domain));
     }
-    (!domain.contains('*')).then(|| AdguardRule {
-        match_type: DomainMatchType::Full,
-        value: domain.to_ascii_lowercase(),
-    })
+    (!domain.contains('*')).then(|| AdguardRule::full(domain))
 }
 
 /// A hostname with at least one `*`, for example `*.example.com` or
@@ -299,30 +296,13 @@ fn is_bare_domain(line: &str) -> bool {
     is_valid_dns_domain(line)
 }
 
-fn domain_is_equal_or_subdomain(domain: &str, base: &str) -> bool {
-    domain == base || domain.strip_suffix(base).map(|prefix| prefix.ends_with('.')).unwrap_or(false)
+/// `name`, then what follows each of its dots.
+fn label_suffixes(name: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(name).chain(name.match_indices('.').map(|(dot, _)| &name[dot + 1..]))
 }
 
-/// Whether every name matched by `inner` is also matched by `outer`.
-fn adguard_rule_covers(outer: &AdguardRule, inner: &AdguardRule) -> bool {
-    match (&outer.match_type, &inner.match_type) {
-        (DomainMatchType::Domain, DomainMatchType::Regex) => {
-            inner.tail().strip_suffix(&outer.value).is_some_and(|rest| rest.ends_with('.'))
-        }
-        (DomainMatchType::Domain, _) => domain_is_equal_or_subdomain(&inner.value, &outer.value),
-        (DomainMatchType::Full, DomainMatchType::Full)
-        | (DomainMatchType::Regex, DomainMatchType::Regex) => outer.value == inner.value,
-        _ => false,
-    }
-}
-
-/// Whether an exception may match part of what `rule` matches. With wildcards
-/// this can be true for rules that share no name, which does no harm.
-fn adguard_exception_applies(rule: &AdguardRule, exception: &AdguardRule) -> bool {
-    if ![rule, exception].iter().any(|rule| rule.match_type == DomainMatchType::Regex) {
-        return adguard_rule_covers(rule, exception);
-    }
-    rule.tail().ends_with(exception.tail()) || exception.tail().ends_with(rule.tail())
+fn tails_overlap(a: &AdguardRule, b: &AdguardRule) -> bool {
+    a.tail().ends_with(b.tail()) || b.tail().ends_with(a.tail())
 }
 
 /// Parse AdGuard Home format rules into GeoSiteFileConfig domain list.
@@ -420,8 +400,12 @@ where
 pub struct AdguardRuleStream<R, F> {
     reader: R,
     negative_rules: AdguardNegativeRules,
+    exception_set: HashSet<AdguardRule>,
+    /// Values of the `Domain` exceptions.
+    exception_domains: HashSet<String>,
     /// Exceptions narrowing an emitted rule, yielded last.
-    partial_exceptions: HashSet<AdguardRule>,
+    partial_exceptions: VecDeque<AdguardRule>,
+    /// The emitted rules.
     seen: HashSet<AdguardRule>,
     pending: VecDeque<AdguardRule>,
     should_stop: F,
@@ -443,15 +427,56 @@ where
     } else {
         std::mem::take(&mut negative_rules.exceptions).into()
     };
+    let exceptions = &negative_rules.exceptions;
     AdguardRuleStream {
         reader,
+        exception_set: exceptions.iter().cloned().collect(),
+        exception_domains: exceptions
+            .iter()
+            .filter(|rule| rule.kind == AdguardMatch::Domain)
+            .map(|rule| rule.value.clone())
+            .collect(),
         negative_rules,
-        partial_exceptions: HashSet::new(),
+        partial_exceptions: VecDeque::new(),
         seen: HashSet::new(),
         pending,
         should_stop,
         line_bytes: Vec::new(),
         finished: false,
+    }
+}
+
+impl<R, F> AdguardRuleStream<R, F> {
+    /// Whether an exception matches every name that `rule` matches.
+    fn is_fully_excepted(&self, rule: &AdguardRule) -> bool {
+        // The start of a pattern's tail may be part of a longer label.
+        let skip = usize::from(rule.is_pattern());
+        self.exception_set.contains(rule)
+            || label_suffixes(rule.tail())
+                .skip(skip)
+                .any(|suffix| self.exception_domains.contains(suffix))
+    }
+
+    /// Exceptions that may match part of what an emitted rule matches. With
+    /// patterns this can include one that shares no name, which does no harm.
+    fn take_partial_exceptions(&mut self) -> VecDeque<AdguardRule> {
+        let patterns: Vec<_> = self.seen.iter().filter(|rule| rule.is_pattern()).collect();
+        let narrows_emitted = |exception: &AdguardRule| {
+            if exception.is_pattern() {
+                return self.seen.iter().any(|rule| tails_overlap(rule, exception));
+            }
+            label_suffixes(&exception.value).any(|suffix| {
+                let kind = AdguardMatch::Domain;
+                self.seen.contains(&AdguardRule { kind, value: suffix.to_string() })
+            }) || patterns.iter().any(|rule| tails_overlap(rule, exception))
+        };
+        // Walk the list, not the set: the content hash needs a stable order.
+        let exceptions = std::mem::take(&mut self.negative_rules.exceptions);
+        exceptions
+            .into_iter()
+            .rev()
+            .filter(|exception| self.exception_set.remove(exception) && narrows_emitted(exception))
+            .collect()
     }
 }
 
@@ -470,34 +495,19 @@ where
             }
 
             while let Some(candidate) = self.pending.pop_front() {
-                let AdguardNegativeRules { exceptions, disabled, .. } = &self.negative_rules;
-                if disabled.contains(&candidate)
-                    || exceptions.iter().any(|rule| adguard_rule_covers(rule, &candidate))
+                if self.negative_rules.disabled.contains(&candidate)
+                    || self.is_fully_excepted(&candidate)
+                    || !self.seen.insert(candidate.clone())
                 {
                     continue;
                 }
-                if !self.seen.insert(candidate.clone()) {
-                    continue;
-                }
-                self.partial_exceptions.extend(
-                    exceptions
-                        .iter()
-                        .filter(|rule| adguard_exception_applies(&candidate, rule))
-                        .cloned(),
-                );
                 return Some(Ok(candidate.into_site_config(HashSet::new())));
             }
 
             if self.finished {
-                // Walk the list, not the set: the content hash needs a stable order.
-                let exceptions = &mut self.negative_rules.exceptions;
-                while let Some(rule) = exceptions.pop() {
-                    if self.partial_exceptions.remove(&rule) {
-                        let attribute = GEO_SITE_EXCEPTION_ATTRIBUTE.to_string();
-                        return Some(Ok(rule.into_site_config(HashSet::from([attribute]))));
-                    }
-                }
-                return None;
+                let rule = self.partial_exceptions.pop_front()?;
+                let attribute = GEO_SITE_EXCEPTION_ATTRIBUTE.to_string();
+                return Some(Ok(rule.into_site_config(HashSet::from([attribute]))));
             }
 
             self.line_bytes.clear();
@@ -512,6 +522,7 @@ where
             };
             if read == 0 {
                 self.finished = true;
+                self.partial_exceptions = self.take_partial_exceptions();
                 continue;
             }
             trim_line_ending(&mut self.line_bytes);
@@ -556,40 +567,22 @@ fn parse_adguard_candidate_line(line: &str) -> Vec<AdguardRule> {
 
     let hosts_domains = parse_hosts_line_domains(line);
     if !hosts_domains.is_empty() {
-        return hosts_domains
-            .into_iter()
-            .map(|domain| AdguardRule {
-                match_type: DomainMatchType::Full,
-                value: domain.to_ascii_lowercase(),
-            })
-            .collect();
+        return hosts_domains.into_iter().map(AdguardRule::full).collect();
     }
 
-    if let Some((domain, modifiers)) = parse_adguard_domain_rule(line) {
-        if let Some(mods) = modifiers
-            && (modifiers_contain_badfilter(mods) || !modifiers_are_dns_safe(mods))
-        {
-            return Vec::new();
-        }
-        return vec![AdguardRule::domain_or_wildcard(domain)];
-    }
-
-    // Exact URL rules only match a specific URL, not every path on the host.
-    // DNS domain rules cannot preserve that safely.
-    if parse_adguard_full_rule(line).is_some() {
+    // Rules for one exact URL (`|https://host|`) fit neither form: a DNS rule
+    // would block every path on the host.
+    let Some((domain, modifiers)) =
+        parse_adguard_domain_rule(line).or_else(|| parse_bare_domain_rule(line))
+    else {
+        return Vec::new();
+    };
+    if modifiers
+        .is_some_and(|mods| modifiers_contain_badfilter(mods) || !modifiers_are_dns_safe(mods))
+    {
         return Vec::new();
     }
-
-    if let Some((domain, modifiers)) = parse_bare_domain_rule(line) {
-        if let Some(mods) = modifiers
-            && (modifiers_contain_badfilter(mods) || !modifiers_are_dns_safe(mods))
-        {
-            return Vec::new();
-        }
-        return vec![AdguardRule::domain_or_wildcard(domain)];
-    }
-
-    Vec::new()
+    vec![AdguardRule::domain_or_wildcard(domain)]
 }
 
 #[cfg(test)]
@@ -1013,7 +1006,7 @@ sub.valid-example.com
 
     #[test]
     fn parse_adguard_wildcards_work_with_exceptions() {
-        let input = b"||ads*.shop.test^
+        let input = "||ads*.shop.test^
 @@||ads-ok.shop.test^
 ||*.gone.test^
 @@||gone.test^
@@ -1021,16 +1014,11 @@ sub.valid-example.com
 @@||img*.plain.test^
 @@||unrelated.org^
 ";
-        let result = parse_adguard_rules(input);
-        let (exceptions, rules): (Vec<_>, Vec<_>) =
-            result.iter().partition(|d| d.attributes.contains(GEO_SITE_EXCEPTION_ATTRIBUTE));
-        let values = |rules: Vec<&GeoSiteFileConfig>| {
-            rules.into_iter().map(|d| d.value.clone()).collect::<Vec<_>>()
-        };
-        assert_eq!(values(rules), [r"(^|\.)ads[a-z0-9_.-]*\.shop\.test$", "plain.test"]);
+        let (rules, exceptions) = parse(input);
+        assert_eq!(rules, [r"Regex:(^|\.)ads[a-z0-9_.-]*\.shop\.test$", "Domain:plain.test"]);
         assert_eq!(
-            values(exceptions),
-            [r"(^|\.)img[a-z0-9_.-]*\.plain\.test$", "ads-ok.shop.test"]
+            exceptions,
+            [r"Regex:(^|\.)img[a-z0-9_.-]*\.plain\.test$", "Domain:ads-ok.shop.test"]
         );
     }
 

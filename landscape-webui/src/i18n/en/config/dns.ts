@@ -17,6 +17,9 @@ export default {
   cache_stale_ttl: "Stale TTL (s)",
   cache_stale_ttl_desc:
     "TTL sent to clients with expired records, capped at the record's original TTL",
+  cache_persist: "Persist Cache",
+  cache_persist_desc:
+    "Save the cache on a clean stop or restart and restore it on start. Not saved on power loss",
 
   doh_title: "DNS over HTTPS (DoH)",
   save_doh: "Save DoH Settings",

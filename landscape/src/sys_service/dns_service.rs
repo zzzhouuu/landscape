@@ -6,6 +6,8 @@ use hickory_proto::rr::RecordType;
 use landscape_common::event::hub::AppliedRoutesReader;
 use landscape_common::system::config::LanHostnameRuntimeConfig;
 use landscape_common::{
+    LANDSCAPE_DNS_CACHE_FILE,
+    cli::web::LAND_HOME_PATH,
     domain::dns::error::{DnsConfigError, DnsError, DnsServiceError},
     domain::dns::{DnsServiceStatus, FlowDnsStatus},
     domain::flow::{DnsResultSink, FlowSocketRegistrar},
@@ -116,6 +118,7 @@ impl LandscapeDnsService {
             lan_hostname_config,
             result_sink: dns_result_sink,
             socket_registrar: flow_socket_registrar,
+            cache_file: Some(LAND_HOME_PATH.join(LANDSCAPE_DNS_CACHE_FILE)),
         });
         let source = Arc::new(DbDnsConfigSource::new(
             dns_rule_service,

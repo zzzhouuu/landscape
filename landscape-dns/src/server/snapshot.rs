@@ -16,6 +16,7 @@ use crate::{
         local::LocalResolver,
         redirect::RedirectEngine,
     },
+    server::persist::{PersistedEntry, RestoredEntry},
 };
 
 /// What part of the runtime snapshot to replace on a config refresh.
@@ -104,6 +105,55 @@ impl SnapshotStore {
                 self.swap(current.redirect_engine.clone(), current.resolve_engine.clone()).await;
             }
         }
+    }
+
+    /// The cache in a form that outlives this process.
+    pub fn persisted(&self) -> Vec<PersistedEntry> {
+        let current = self.runtime.load_full();
+        current
+            .cache
+            .iter()
+            .filter(|(_, item)| current.cache.is_servable(item))
+            .filter_map(|(key, item)| {
+                let (domain, query_type) = &*key;
+                let rule = current.resolve_engine.get(item.matched_rule_order?)?;
+                let domain = ParsedDomain::new(domain).ok()?;
+                PersistedEntry::encode(&domain, *query_type, &item, rule.answers_key())
+            })
+            .collect()
+    }
+
+    /// Adds persisted entries that the current rules would still answer from
+    /// the same upstream. Must run before the first query.
+    pub async fn restore(&self, entries: &[PersistedEntry]) {
+        let current = self.runtime.load_full();
+        for entry in entries {
+            let Some(restored) = entry.decode() else { continue };
+            let RestoredEntry { domain, query_type, answer, insert_time } = restored;
+            let provider = self.local_resolver.local_answer_provider();
+            if current.redirect_engine.lookup(&domain, query_type, provider).is_some() {
+                continue;
+            }
+            let Some(rule) = current.resolve_engine.find_match(&domain) else { continue };
+            if rule.answers_key() != entry.answers_key {
+                continue;
+            }
+            let item = CacheDNSItem {
+                answer,
+                mark: rule.mark().clone(),
+                insert_time,
+                min_ttl: entry.min_ttl,
+                filter: rule.filter_mode(),
+                matched_rule_id: Some(rule.get_config_id()),
+                matched_rule_order: Some(rule.order()),
+            };
+            if current.cache.is_servable(&item) {
+                let key = (domain.raw_arc().clone(), query_type);
+                current.cache.insert_raw(key, Arc::new(item)).await;
+            }
+        }
+        current.cache.run_pending_tasks().await;
+        current.cache.record_all_marks();
     }
 
     /// Rebuilds the cache, migrates surviving entries, publishes the new

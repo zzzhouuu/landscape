@@ -32,6 +32,10 @@ pub struct LandscapeDnsCacheConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
     pub optimistic_answer_ttl: Option<u32>,
+    /// Keep the cache on disk while the DNS service is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub persist: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
@@ -68,6 +72,7 @@ impl From<DnsFileConfig> for LandscapeDnsConfig {
                 optimistic: file.cache.optimistic,
                 optimistic_max_stale: file.cache.optimistic_max_stale,
                 optimistic_answer_ttl: file.cache.optimistic_answer_ttl,
+                persist: file.cache.persist,
             },
             doh: LandscapeDohConfig {
                 listen_port: file.doh.listen_port.or(file.doh_listen_port),
@@ -94,6 +99,7 @@ mod tests {
             optimistic = true
             optimistic_max_stale = 3600
             optimistic_answer_ttl = 5
+            persist = true
             [doh]
             listen_port = 8443
             "#,
@@ -104,6 +110,7 @@ mod tests {
         assert_eq!(config.cache.optimistic, Some(true));
         assert_eq!(config.cache.optimistic_max_stale, Some(3600));
         assert_eq!(config.cache.optimistic_answer_ttl, Some(5));
+        assert_eq!(config.cache.persist, Some(true));
         assert_eq!(config.doh.http_endpoint.as_deref(), Some("/old"));
         assert_eq!(config.doh.listen_port, Some(8443));
         let saved = toml::to_string(&config).unwrap();

@@ -378,6 +378,14 @@ impl CacheHandle {
             .collect()
     }
 
+    /// Marks the addresses of all entries, keeping marks written before.
+    pub fn record_all_marks(&self) {
+        let marks = self.dns_mark_list();
+        if !marks.is_empty() {
+            self.sink.record_dns_answer(self.flow_id, marks);
+        }
+    }
+
     pub fn retire(&self) {
         *self.active.write().unwrap_or_else(|err| err.into_inner()) = false;
     }

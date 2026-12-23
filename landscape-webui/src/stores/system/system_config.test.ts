@@ -45,6 +45,7 @@ describe("DNS settings", () => {
         optimistic: true,
         optimistic_max_stale: 3600,
         optimistic_answer_ttl: 5,
+        persist: true,
       },
       hash: "cache",
     });
@@ -65,6 +66,7 @@ describe("DNS settings", () => {
         optimistic: true,
         optimistic_max_stale: 3600,
         optimistic_answer_ttl: 5,
+        persist: true,
       },
       expected_hash: "cache",
     });

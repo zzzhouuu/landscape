@@ -14,6 +14,8 @@ export default {
   cache_max_stale_desc: "记录过期后仍可返回的最长时间",
   cache_stale_ttl: "过期应答 TTL (秒)",
   cache_stale_ttl_desc: "返回过期记录时告知客户端的 TTL，不超过记录原有 TTL",
+  cache_persist: "缓存存盘",
+  cache_persist_desc: "正常停止或重启时保存缓存，启动后恢复；异常断电不会保存",
 
   doh_title: "DNS over HTTPS（DoH）",
   save_doh: "保存 DoH 配置",

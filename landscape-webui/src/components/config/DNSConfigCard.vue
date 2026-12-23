@@ -153,6 +153,12 @@ async function saveBlock(save: () => Promise<void>) {
             </template>
           </n-form-item>
         </template>
+        <n-form-item :label="t('config.cache_persist')">
+          <n-switch v-model:value="dnsStore.cache.persist" />
+          <template #feedback>
+            {{ t("config.cache_persist_desc") }}
+          </template>
+        </n-form-item>
       </n-form>
       <n-text depth="3">{{ t("config.dns_transports") }}</n-text>
     </n-card>

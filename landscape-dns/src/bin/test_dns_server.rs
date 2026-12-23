@@ -26,6 +26,7 @@ async fn main() -> std::io::Result<()> {
         lan_hostname_config: Arc::new(ArcSwap::from_pointee(LanHostnameRuntimeConfig::default())),
         result_sink: Arc::new(NoopDnsResultSink),
         socket_registrar: Arc::new(NoopFlowSocketRegistrar),
+        cache_file: None,
     });
 
     let (default_rule, upstream) = gen_default_dns_rule_and_upstream();

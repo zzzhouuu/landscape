@@ -1716,6 +1716,79 @@ mod tests {
         assert!(handler.snapshot.load_full().cache.get(&key).await.is_none());
     }
 
+    #[tokio::test]
+    async fn persisted_cache_is_restored_only_where_it_still_applies() {
+        use crate::server::persist::PersistedEntry;
+        use std::time::{Duration, Instant};
+
+        let rule = DNSRuntimeRule {
+            mark: FlowMark::from(0x0100),
+            ..test_runtime_rule()
+        };
+        let handler_for = |rule: &DNSRuntimeRule, redirects, sink| {
+            let init = ChainDnsServerInitInfo {
+                dns_rules: vec![rule.clone()],
+                redirect_rules: redirects,
+                ..Default::default()
+            };
+            handler_with_pool(init, &Arc::new(ResolvePool::default()), sink)
+        };
+        let old = handler_for(&rule, vec![], Arc::new(NoopDnsResultSink));
+        let mark = DnsRuntimeMarkInfo { mark: rule.mark, priority: 1, qos: 0 };
+        for (name, code) in
+            [("kept.example.", ResponseCode::NoError), ("gone.example.", ResponseCode::NXDomain)]
+        {
+            let records = match code {
+                ResponseCode::NoError => vec![sample_a_record(name, 60, Ipv4Addr::LOCALHOST)],
+                _ => vec![],
+            };
+            old.insert(
+                name,
+                RecordType::A,
+                records,
+                code,
+                &mark,
+                FilterResult::Unfilter,
+                Some(rule.id),
+                Some(rule.index),
+            )
+            .await;
+        }
+        // Time passed before the restart counts towards the TTL.
+        let key = (Arc::from("kept.example."), RecordType::A);
+        let cache = &old.snapshot.load_full().cache;
+        let mut aged = (*cache.get(&key).await.unwrap()).clone();
+        aged.insert_time = Instant::now() - Duration::from_secs(40);
+        cache.insert_raw(key, Arc::new(aged)).await;
+
+        let bytes = serde_json::to_vec(&old.persisted_cache()).unwrap();
+        let entries: Vec<PersistedEntry> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(entries.len(), 2);
+
+        let sink = Arc::new(RecordingSink::default());
+        let new = handler_for(&rule, vec![], sink.clone());
+        new.restore_cache(&entries).await;
+        let kept = ParsedDomain::new("kept.example").unwrap();
+        let hit = new.resolve_query(&kept, RecordType::A).await;
+        assert_eq!(hit.outcome, DnsOutcome::Hit);
+        assert!((15..=20).contains(&hit.dns.records[0].ttl));
+        assert_eq!(sink.0.lock().unwrap().len(), 1);
+        let gone = ParsedDomain::new("gone.example").unwrap();
+        let negative = new.resolve_query(&gone, RecordType::A).await;
+        assert_eq!(negative.dns.response_code, ResponseCode::NXDomain);
+
+        let mut edited = rule.clone();
+        edited.resolve_mode.update_at += 1.0;
+        let redirect = test_static_redirect_rule("kept.example", vec![], 60);
+        for (rule, redirects, restored) in
+            [(&edited, vec![], 0), (&rule, vec![redirect], 1), (&rule, vec![], 2)]
+        {
+            let handler = handler_for(rule, redirects, Arc::new(NoopDnsResultSink));
+            handler.restore_cache(&entries).await;
+            assert_eq!(handler.persisted_cache().len(), restored);
+        }
+    }
+
     /// Domains of different rules can share an address, e.g. on a CDN.
     #[tokio::test]
     async fn shared_address_keeps_the_mark_of_the_first_matching_rule() {

@@ -70,6 +70,7 @@ async fn test_coordinator(source: Arc<dyn DnsConfigSource>) -> Arc<DnsCoordinato
         lan_hostname_config: Arc::new(ArcSwap::from_pointee(LanHostnameRuntimeConfig::default())),
         result_sink: Arc::new(NoopDnsResultSink),
         socket_registrar: Arc::new(NoopFlowSocketRegistrar),
+        cache_file: None,
     });
     let registry = Arc::new(SiteMatcherRegistry::new(SiteCacheRepository::new(
         GeoCacheDatabase::site_mem().await,
@@ -91,6 +92,7 @@ fn apply_cache_config_updates_cache_settings() {
                 optimistic: true,
                 optimistic_max_stale: 3600,
                 optimistic_answer_ttl: 5,
+                persist: true,
             })
             .await;
 
@@ -101,6 +103,7 @@ fn apply_cache_config_updates_cache_settings() {
         assert!(cache.optimistic);
         assert_eq!(cache.optimistic_max_stale, 3600);
         assert_eq!(cache.optimistic_answer_ttl, 5);
+        assert!(cache.persist);
     });
 }
 

@@ -1,3 +1,4 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -173,6 +174,8 @@ pub struct DNSResolveRuntime {
     mark: DnsRuntimeMarkInfo,
     upstream: RuleUpstream,
     fallback: Option<RuleUpstream>,
+    /// Identifies what cached answers depend on, across restarts.
+    answers_key: u64,
     failure_log: FailureLog,
 }
 
@@ -219,6 +222,12 @@ impl DNSResolveRuntime {
         let _ = span.enter();
 
         let dns_mark = SocketMark::get_dns_mark(mark_config, flow_id);
+        let answers_key = {
+            let inputs = (rule_id, dns_mark, &filter, qos, &upstream, &fallback_upstream);
+            let mut hasher = DefaultHasher::new();
+            serde_json::to_string(&inputs).unwrap_or_default().hash(&mut hasher);
+            hasher.finish()
+        };
         let Some(upstream) = RuleUpstream::new(&pool, flow_id, dns_mark, &upstream) else {
             tracing::warn!(rule_id = %rule_id, flow_id = flow_id, "skip DNS rule: failed to build resolver");
             return None;
@@ -240,6 +249,7 @@ impl DNSResolveRuntime {
             flow_id,
             upstream,
             fallback,
+            answers_key,
             mark,
             failure_log: FailureLog::default(),
         })
@@ -255,6 +265,11 @@ impl DNSResolveRuntime {
                 (None, None) => true,
                 _ => false,
             }
+    }
+
+    /// Like [`Self::can_reuse_answers_with`], for answers of an earlier process.
+    pub(crate) fn answers_key(&self) -> u64 {
+        self.answers_key
     }
 
     pub fn mark(&self) -> &DnsRuntimeMarkInfo {

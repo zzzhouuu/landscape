@@ -71,6 +71,7 @@ rustls-platform-verifier = { workspace = true, optional = true }
 hickory-server = { workspace = true, features = ["https-ring", "quic-ring"] }
 homedir = { workspace = true }
 rcgen = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [[bench]]

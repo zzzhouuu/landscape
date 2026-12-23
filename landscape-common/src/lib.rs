@@ -129,6 +129,9 @@ pub const LANDSCAPE_GEO_RAW_DIR: &str = "geo/raw";
 /// Transformed geo snapshots used as durable rebuild sources.
 pub const LANDSCAPE_GEO_SNAPSHOT_DIR: &str = "geo/snapshots";
 
+/// DNS cache saved while the DNS service is stopped.
+pub const LANDSCAPE_DNS_CACHE_FILE: &str = "dns_cache.json";
+
 /// Landscape default lan bridge name
 pub const LANDSCAPE_DEFAULT_LAN_NAME: &str = "br_lan";
 

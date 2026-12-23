@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     net::{Ipv6Addr, SocketAddr, SocketAddrV6},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -30,6 +31,7 @@ use crate::{
     server::{
         flow_state::{FlowDependencySelector, FlowDnsEntry, FlowDnsRuntime},
         handler::{DnsRequestHandler, HandlerDeps},
+        persist::{CacheFile, PersistedCaches},
     },
 };
 
@@ -65,6 +67,7 @@ pub struct LandscapeDnsServer {
     _mdns_service: Option<Arc<MdnsService>>,
     result_sink: Arc<dyn DnsResultSink>,
     socket_registrar: Arc<dyn FlowSocketRegistrar>,
+    cache_file: Option<Arc<CacheFile>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +88,8 @@ pub struct DnsServiceDeps {
     pub lan_hostname_config: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
     pub result_sink: Arc<dyn DnsResultSink>,
     pub socket_registrar: Arc<dyn FlowSocketRegistrar>,
+    /// Where the cache is kept while the service is stopped, if so configured.
+    pub cache_file: Option<PathBuf>,
 }
 
 impl LandscapeDnsServer {
@@ -100,6 +105,7 @@ impl LandscapeDnsServer {
             lan_hostname_config,
             result_sink,
             socket_registrar,
+            cache_file,
         } = deps;
         let mdns_service = if local_answer_provider.is_some() {
             MdnsService::spawn(local_answer_provider.clone())
@@ -115,7 +121,7 @@ impl LandscapeDnsServer {
             doh_readiness.advertised.clone(),
         ));
 
-        Self {
+        let server = Self {
             run: Arc::new(ArcSwapOption::from(Some(Arc::new(DnsServiceRun {
                 token: CancellationToken::new(),
                 tracker: TaskTracker::new(),
@@ -137,6 +143,18 @@ impl LandscapeDnsServer {
             local_resolver,
             result_sink,
             socket_registrar,
+            cache_file: cache_file.map(|path| Arc::new(CacheFile::new(path))),
+        };
+        server.load_cache_file();
+        server
+    }
+
+    fn load_cache_file(&self) {
+        let Some(file) = &self.cache_file else { return };
+        if self.cache_live_config.load().persist {
+            file.load();
+        } else {
+            file.remove();
         }
     }
 
@@ -155,6 +173,7 @@ impl LandscapeDnsServer {
             }
             self.stop_run(&run).await;
         }
+        self.load_cache_file();
         self.doh_readiness.set_running(true);
         self.run.store(Some(Arc::new(DnsServiceRun {
             token: CancellationToken::new(),
@@ -179,6 +198,7 @@ impl LandscapeDnsServer {
         run.token.cancel();
         run.tracker.close();
         run.tracker.wait().await;
+        let mut caches = PersistedCaches::default();
         let flow_server = self.flow_dns_server.lock().await;
         for entry in flow_server.values() {
             // 持 refresh_lock 清扫:与 refresh 的"检查 + store"临界区互斥,
@@ -186,12 +206,24 @@ impl LandscapeDnsServer {
             //(锁序 map → refresh;refresh 临界区内不取 map 锁,无死锁)
             let _refresh_guard = entry.refresh_lock.lock().await;
             let current = entry.snapshot();
+            if let Some(runtime) = &current.runtime
+                && self.cache_live_config.load().persist
+            {
+                caches.insert(current.flow_id, runtime.handler.persisted_cache());
+            }
             entry.store(current.transition(
                 FlowDnsPhase::Stopped,
                 current.dependencies.clone(),
                 None,
                 None,
             ));
+        }
+        if let Some(file) = &self.cache_file {
+            if self.cache_live_config.load().persist {
+                file.save(&caches);
+            } else {
+                file.remove();
+            }
         }
         self.run.store(None);
     }
@@ -403,7 +435,13 @@ impl LandscapeDnsServer {
             return;
         };
         entry.store(current.transition(FlowDnsPhase::Starting, dependencies.clone(), None, None));
+        let restored = self.cache_file.as_ref().map(|file| file.take(flow_id)).unwrap_or_default();
+        handler.restore_cache(&restored).await;
         let Some(runtime) = self.build_flow_runtime(flow_id, handler, &run).await else {
+            // The next attempt starts from a new handler.
+            if let Some(file) = &self.cache_file {
+                file.put_back(flow_id, restored);
+            }
             let failed = entry.snapshot().transition(
                 FlowDnsPhase::Failed,
                 dependencies,
@@ -574,6 +612,89 @@ mod tests {
         Arc::new(ArcSwap::from_pointee(LanHostnameRuntimeConfig::default()))
     }
 
+    #[tokio::test]
+    async fn cache_file_survives_a_restart_and_is_removed_when_disabled() {
+        use crate::resolve::{
+            answer::DnsAnswer,
+            cache::CacheDNSItem,
+            matcher::RuntimeRuleMatcher,
+            rule::{DNSResolveRuntime, ResolveRuleParams},
+        };
+        use crate::server::persist::PersistedEntry;
+        use hickory_proto::rr::{RData, Record, RecordType, rdata::A};
+        use landscape_common::domain::dns::config::DnsUpstreamConfig;
+
+        let upstream = DnsUpstreamConfig::default();
+        let engine = || {
+            let rule = DNSResolveRuntime::new(ResolveRuleParams {
+                rule_id: uuid::Uuid::nil(),
+                order: 1,
+                filter: Default::default(),
+                mark: Default::default(),
+                qos: 0,
+                upstream: upstream.clone(),
+                fallback_upstream: None,
+                matcher: RuntimeRuleMatcher::new(vec![], vec![], vec![], true),
+                flow_id: 7,
+                pool: Default::default(),
+            });
+            ResolveEngine::new([(1, rule.unwrap())].into())
+        };
+        let rules = engine();
+        let rule = rules.get(1).unwrap();
+        let domain = ParsedDomain::new("example.com").unwrap();
+        let record =
+            Record::from_rdata(domain.as_dns_name().clone(), 60, RData::A(A::new(1, 2, 3, 4)));
+        let item = CacheDNSItem {
+            answer: DnsAnswer::new(vec![record], hickory_proto::op::ResponseCode::NoError),
+            insert_time: std::time::Instant::now(),
+            min_ttl: 60,
+            mark: rule.mark().clone(),
+            filter: rule.filter_mode(),
+            matched_rule_id: Some(rule.get_config_id()),
+            matched_rule_order: Some(1),
+        };
+        let entry =
+            PersistedEntry::encode(&domain, RecordType::A, &item, rule.answers_key()).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dns_cache.json");
+        CacheFile::new(path.clone()).save(&PersistedCaches::from([(7, vec![entry])]));
+
+        let mut config = CacheRuntimeConfig { persist: true, ..test_cache_runtime_config() };
+        let server = LandscapeDnsServer::new(DnsServiceDeps {
+            listen_port: 0,
+            metric_reporter: Default::default(),
+            cache_runtime: config.clone(),
+            doh: None,
+            local_answer_provider: None,
+            doh_advertise_provider: None,
+            lan_device_directory: LanDeviceDirectory::new_for_test(),
+            lan_hostname_config: test_lan_hostname_config(),
+            result_sink: Arc::new(NoopDnsResultSink),
+            socket_registrar: Arc::new(NoopFlowSocketRegistrar),
+            cache_file: Some(path.clone()),
+        });
+        let restart = async || {
+            server.start_service().await;
+            server
+                .refresh_flow_runtime(7, RedirectEngine::default(), engine(), Default::default())
+                .await;
+            let runtime = server.get_entry(7).await.unwrap().snapshot().runtime.clone();
+            let entries = runtime.unwrap().handler.persisted_cache().len();
+            server.stop_service().await;
+            entries
+        };
+        assert_eq!(restart().await, 1);
+        assert_eq!(restart().await, 1);
+        assert!(path.exists());
+
+        config.persist = false;
+        server.update_runtime_config(config);
+        assert_eq!(restart().await, 0);
+        assert!(!path.exists());
+    }
+
     #[test]
     fn flow_dns_entry_runtime_reads_do_not_wait_on_refresh_lock() {
         run_async_test(async {
@@ -634,6 +755,7 @@ mod tests {
             lan_hostname_config: test_lan_hostname_config(),
             result_sink: Arc::new(NoopDnsResultSink),
             socket_registrar: Arc::new(NoopFlowSocketRegistrar),
+            cache_file: None,
         });
         // 避免测试环境绑定特权端口 53:改用内核分配的临时端口
         server.udp_listener_addr = "[::]:0".parse().unwrap();

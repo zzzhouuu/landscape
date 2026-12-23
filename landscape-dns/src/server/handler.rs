@@ -22,7 +22,10 @@ use crate::{
         local::LocalResolver,
         redirect::RedirectEngine,
     },
-    server::snapshot::{SnapshotPatch, SnapshotStore},
+    server::{
+        persist::PersistedEntry,
+        snapshot::{SnapshotPatch, SnapshotStore},
+    },
 };
 use landscape_common::concurrency::task_label;
 use landscape_common::utils::time::now_ms;
@@ -108,6 +111,14 @@ impl DnsRequestHandler {
         if rebuild_cache {
             self.snapshot.apply(SnapshotPatch::RebuildCache).await;
         }
+    }
+
+    pub(crate) fn persisted_cache(&self) -> Vec<PersistedEntry> {
+        self.snapshot.persisted()
+    }
+
+    pub(crate) async fn restore_cache(&self, entries: &[PersistedEntry]) {
+        self.snapshot.restore(entries).await;
     }
 
     #[cfg(test)]

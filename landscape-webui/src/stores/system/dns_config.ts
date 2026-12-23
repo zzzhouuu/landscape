@@ -16,6 +16,7 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
     optimistic: false,
     optimisticMaxStale: null as number | null,
     optimisticAnswerTtl: null as number | null,
+    persist: false,
     hash: null as string | null,
     saving: false,
   });
@@ -37,6 +38,7 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
     cache.optimistic = response.cache.optimistic ?? false;
     cache.optimisticMaxStale = response.cache.optimistic_max_stale ?? null;
     cache.optimisticAnswerTtl = response.cache.optimistic_answer_ttl ?? null;
+    cache.persist = response.cache.persist ?? false;
     cache.hash = response.hash;
   }
 
@@ -52,6 +54,7 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
           optimistic: cache.optimistic,
           optimistic_max_stale: cache.optimisticMaxStale ?? undefined,
           optimistic_answer_ttl: cache.optimisticAnswerTtl ?? undefined,
+          persist: cache.persist,
         },
         expected_hash: cache.hash,
       });

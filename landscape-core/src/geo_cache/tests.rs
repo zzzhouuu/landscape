@@ -578,6 +578,30 @@ fn changed_test_key() -> HashSet<GeoFileCacheKey> {
 }
 
 #[tokio::test]
+async fn exception_rules_exclude_names_from_their_key() {
+    let repo = repo().await;
+    let rule = |value, attributes| GeoSiteFileConfig {
+        match_type: DomainMatchType::Domain,
+        ..geo_value(value, attributes)
+    };
+    let values = vec![rule("ads.example", &["ads"]), rule("good.ads.example", &["@@"])];
+    write_entry(&repo, "TEST", "hash-1", values).await;
+    let registry = SiteMatcherRegistry::new(repo);
+
+    for attribute in [None, Some("ads")] {
+        let matcher = registry.get_or_build(&geo_key(attribute)).await.unwrap();
+        for (domain, matched) in [
+            ("ads.example", true),
+            ("bad.ads.example", true),
+            ("good.ads.example", false),
+            ("a.good.ads.example", false),
+        ] {
+            assert_eq!(matcher.is_match_normalized(domain), matched, "{domain}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn get_or_build_shares_matchers_by_name_key_and_attribute() {
     let repo = repo().await;
     write_entry(
@@ -860,9 +884,14 @@ async fn geo_picker_search_filters_and_ranks_before_limiting() {
 async fn geo_picker_attributes_are_distinct_and_scoped_to_the_entry() {
     let repo = repo().await;
     let row = |attrs: &[&str]| rule("aaa.example", DomainMatchType::Domain, attrs);
-    repo.replace_by_name("xxx", "AAA", "h1", vec![row(&["aaa", "bbb"]), row(&["bbb"]), row(&[])])
-        .await
-        .unwrap();
+    repo.replace_by_name(
+        "xxx",
+        "AAA",
+        "h1",
+        vec![row(&["aaa", "bbb"]), row(&["bbb"]), row(&["@@"])],
+    )
+    .await
+    .unwrap();
     repo.replace_by_name("yyy", "AAA", "h2", vec![row(&["zzz"])]).await.unwrap();
     let attrs = repo
         .list_attributes(&GeoFileCacheKey { name: "xxx".into(), key: "aaa".into() })

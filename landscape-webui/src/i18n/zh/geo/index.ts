@@ -39,6 +39,7 @@ export default {
     matched_rules: "命中该域名的规则",
     all_rules: "全部规则",
     no_rules: "这个条目中没有规则",
+    exception: "例外",
     load_failed: "GeoSite 规则加载失败",
     view_key: "查看 {name}/{key} 的 GeoSite 详情",
     title: "编辑 Geo Site",

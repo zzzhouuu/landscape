@@ -6,7 +6,7 @@ use std::{
 
 use landscape_common::{
     domain::dns::rule::DomainConfig,
-    domain::geo::{GeoConfigKey, GeoFileCacheKey},
+    domain::geo::{GEO_SITE_EXCEPTION_ATTRIBUTE, GeoConfigKey, GeoFileCacheKey},
 };
 use tokio::sync::Mutex;
 
@@ -272,6 +272,10 @@ impl SiteMatcherRegistry {
             }
         };
 
+        let (exceptions, values): (Vec<_>, Vec<_>) = values
+            .into_iter()
+            .partition(|domain| domain.attributes.contains(GEO_SITE_EXCEPTION_ATTRIBUTE));
+        let exceptions = exceptions.into_iter().map(Into::into).collect();
         let domains = values
             .into_iter()
             .filter(|domain| {
@@ -293,7 +297,7 @@ impl SiteMatcherRegistry {
             return BuiltMatcher::Absent;
         }
 
-        match spawn_blocking_compile(domains).await {
+        match spawn_blocking_compile(domains, exceptions).await {
             Some(matcher) => BuiltMatcher::Fresh(matcher, content_hash),
             None => BuiltMatcher::Failed,
         }
@@ -302,8 +306,12 @@ impl SiteMatcherRegistry {
 
 /// Automata compilation is CPU-heavy for large lists (seconds for tens of
 /// thousands of rules); keep it off the async runtime workers.
-async fn spawn_blocking_compile(domains: Vec<DomainConfig>) -> Option<DomainMatcher> {
-    match tokio::task::spawn_blocking(move || DomainMatcher::new(domains)).await {
+async fn spawn_blocking_compile(
+    domains: Vec<DomainConfig>,
+    exceptions: Vec<DomainConfig>,
+) -> Option<DomainMatcher> {
+    let compile = move || DomainMatcher::new(domains).with_exceptions(exceptions);
+    match tokio::task::spawn_blocking(compile).await {
         Ok(matcher) => Some(matcher),
         Err(error) => {
             // JoinError means runtime shutdown or a panicking build

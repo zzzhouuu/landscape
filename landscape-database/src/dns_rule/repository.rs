@@ -113,6 +113,7 @@ mod flow_existence_tests {
             enable: true,
             filter: FilterResult::default(),
             upstream_id: Uuid::new_v4(),
+            fallback_upstream_id: None,
             mark: Default::default(),
             qos: None,
             source: vec![],
@@ -140,6 +141,20 @@ mod flow_existence_tests {
         provider.dns_rule_store().insert(plain.clone()).await.unwrap();
         let stored = provider.dns_rule_store().find_by_id(plain.id).await.unwrap().unwrap();
         assert_eq!(stored.qos, None);
+    }
+
+    #[tokio::test]
+    async fn fallback_upstream_round_trips_through_storage() {
+        let provider = LandscapeDBServiceProvider::mem_test_db().await;
+        provider.flow_rule_store().upsert_unchecked(flow(7)).await.unwrap();
+
+        let mut rule = dns_rule(7);
+        for fallback in [Some(Uuid::new_v4()), None] {
+            rule.fallback_upstream_id = fallback;
+            provider.dns_rule_store().upsert_unchecked(rule.clone()).await.unwrap();
+            let stored = provider.dns_rule_store().find_by_id(rule.id).await.unwrap().unwrap();
+            assert_eq!(stored.fallback_upstream_id, fallback);
+        }
     }
 
     #[tokio::test]

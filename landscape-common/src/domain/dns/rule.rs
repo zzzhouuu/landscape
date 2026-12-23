@@ -25,6 +25,10 @@ pub struct DNSRuleConfig {
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub filter: FilterResult,
     pub upstream_id: Uuid,
+    /// Asked, over the same egress, when `upstream_id` does not respond.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(required = true, nullable = true))]
+    pub fallback_upstream_id: Option<Uuid>,
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(required = true))]
     pub mark: FlowMark,

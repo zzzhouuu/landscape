@@ -6,7 +6,10 @@ import { useI18n } from "vue-i18n";
 
 const { t } = useI18n();
 
-const upstream_id = defineModel<string>("upstream_id", { required: true });
+const upstream_id = defineModel<string | null>("upstream_id", {
+  required: true,
+});
+const props = defineProps<{ exclude?: string; clearable?: boolean }>();
 
 onMounted(async () => {
   await search_upstreams();
@@ -15,7 +18,7 @@ onMounted(async () => {
 const all_upstream = ref<DnsUpstreamConfig[]>([]);
 const upstream_options = computed(() => {
   return all_upstream.value
-    .filter((e) => e.id)
+    .filter((e) => e.id && e.id !== props.exclude)
     .map((e) => ({
       value: e.id,
       label:
@@ -33,6 +36,7 @@ async function search_upstreams() {
   <n-select
     v-model:value="upstream_id"
     filterable
+    :clearable="clearable"
     :placeholder="t('dns.select_upstream.redirect_flow_id')"
     :options="upstream_options"
     :loading="flow_search_loading"

@@ -55,7 +55,11 @@ impl DnsConfigSource for DbDnsConfigSource {
         flow_id: u32,
         rules: Vec<DNSRuleConfig>,
     ) -> Result<FlowConfigBundle, DnsServiceError> {
-        let upstream_ids = rules.iter().map(|rule| rule.upstream_id).collect();
+        let upstream_ids = rules
+            .iter()
+            .flat_map(|rule| [Some(rule.upstream_id), rule.fallback_upstream_id])
+            .flatten()
+            .collect();
         let upstreams = self
             .upstreams
             .find_ids(upstream_ids)

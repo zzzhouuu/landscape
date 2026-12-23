@@ -6,6 +6,8 @@ export default {
     remark: "备注",
     filter_result: "是否过滤结果",
     upstream_select: "DNS 上游选择",
+    fallback_upstream: "备用上游",
+    fallback_upstream_hint: "上游无响应时使用",
     match_mode: "匹配模式",
     match_mode_conditional: "按条件匹配",
     match_mode_catch_all: "兜底匹配全部",

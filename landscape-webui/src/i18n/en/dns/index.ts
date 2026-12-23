@@ -6,6 +6,8 @@ export default {
     remark: "Remark",
     filter_result: "Filter result",
     upstream_select: "DNS upstream",
+    fallback_upstream: "Fallback upstream",
+    fallback_upstream_hint: "Used when the upstream does not respond",
     match_mode: "Match mode",
     match_mode_conditional: "Match specific domains",
     match_mode_catch_all: "Catch-all (all domains)",

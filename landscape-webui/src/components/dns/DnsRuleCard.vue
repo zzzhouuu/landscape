@@ -63,6 +63,13 @@ async function deleteRule() {
         <span>{{ t("dns.rule_card.upstream_config") }}</span>
         <strong><UpstreamExhibit :rule_id="rule.upstream_id" /></strong>
       </div>
+      <div v-if="rule.fallback_upstream_id" class="upstream">
+        <n-icon aria-hidden="true"><UpstreamIcon /></n-icon>
+        <span>{{ t("dns.rule_edit.fallback_upstream") }}</span>
+        <strong>
+          <UpstreamExhibit :rule_id="rule.fallback_upstream_id" />
+        </strong>
+      </div>
     </template>
 
     <dl class="rule-facts">

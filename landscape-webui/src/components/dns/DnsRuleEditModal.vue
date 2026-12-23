@@ -353,6 +353,15 @@ async function append_import_rules() {
           </SelectUpstream>
         </n-form-item-gi>
 
+        <n-form-item-gi :span="5" :label="t('dns.rule_edit.fallback_upstream')">
+          <SelectUpstream
+            v-model:upstream_id="rule.fallback_upstream_id"
+            :exclude="rule.upstream_id"
+            :placeholder="t('dns.rule_edit.fallback_upstream_hint')"
+            clearable
+          />
+        </n-form-item-gi>
+
         <n-form-item-gi :span="5" :label="t('dns.rule_edit.match_mode')">
           <n-radio-group
             :value="matchMode"

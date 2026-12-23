@@ -17,6 +17,7 @@ use uuid::Uuid;
 struct ChainDnsServerInitInfo {
     dns_rules: Vec<landscape_common::domain::dns::rule::DNSRuntimeRule>,
     redirect_rules: Vec<landscape_common::domain::dns::redirect::DNSRedirectRuntimeRule>,
+    fallback_upstream: Option<landscape_common::domain::dns::config::DnsUpstreamConfig>,
 }
 
 #[cfg(test)]
@@ -85,6 +86,7 @@ impl DnsRequestHandler {
                     mark: rule.mark,
                     qos: 0,
                     upstream: rule.resolve_mode,
+                    fallback_upstream: init.fallback_upstream.clone(),
                     matcher: RuntimeRuleMatcher::new(rule.source, vec![], vec![], match_all),
                     flow_id: rule.flow_id,
                     pool: pool.clone(),
@@ -156,6 +158,7 @@ pub(crate) fn redirect_test_handler_with_addrs(
                 ttl_secs,
                 block_metadata_queries: true,
             }],
+            ..Default::default()
         },
         Arc::new(ArcSwap::from_pointee(CacheRuntimeConfig {
             cache_capacity: 16,
@@ -260,7 +263,7 @@ mod tests {
         redirect_rules: Vec<DNSRedirectRuntimeRule>,
     ) -> DnsRequestHandler {
         DnsRequestHandler::new(
-            ChainDnsServerInitInfo { dns_rules, redirect_rules },
+            ChainDnsServerInitInfo { dns_rules, redirect_rules, ..Default::default() },
             shared_cache_runtime_config(5),
             1,
             DnsMetricReporter::default(),
@@ -294,7 +297,7 @@ mod tests {
         redirect_rules: Vec<DNSRedirectRuntimeRule>,
     ) -> DnsRequestHandler {
         DnsRequestHandler::new(
-            ChainDnsServerInitInfo { dns_rules, redirect_rules },
+            ChainDnsServerInitInfo { dns_rules, redirect_rules, ..Default::default() },
             shared_cache_runtime_config(5),
             1,
             DnsMetricReporter::default(),
@@ -315,7 +318,7 @@ mod tests {
         redirect_rules: Vec<DNSRedirectRuntimeRule>,
     ) -> DnsRequestHandler {
         DnsRequestHandler::new(
-            ChainDnsServerInitInfo { dns_rules, redirect_rules },
+            ChainDnsServerInitInfo { dns_rules, redirect_rules, ..Default::default() },
             runtime_config,
             flow_id,
             DnsMetricReporter::default(),
@@ -1260,6 +1263,46 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn fallback_answers_only_when_the_upstream_does_not() {
+            if !mark_supported_or_fail() {
+                return;
+            }
+            let primary = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            let fallback = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            let handler = handler_with_pool(
+                ChainDnsServerInitInfo {
+                    dns_rules: vec![server_rule(&primary, true)],
+                    fallback_upstream: Some(server_rule(&fallback, true).resolve_mode),
+                    ..Default::default()
+                },
+                &Arc::new(ResolvePool::default()),
+                Arc::new(NoopDnsResultSink),
+            );
+            let req = request();
+            let forget = async || {
+                handler.snapshot.load_full().cache.invalidate(&req.domain, RecordType::A).await;
+            };
+
+            assert_eq!(addr(&wire_answer(&handler, &req).await), "1.2.3.4");
+            forget().await;
+            // SERVFAIL is an answer about the name: the upstream itself works.
+            primary.push_udp(ScriptedAction::Code(ResponseCode::ServFail));
+            let failed = wire_answer(&handler, &req).await;
+            assert_eq!(failed.metadata.response_code, ResponseCode::ServFail);
+            assert_eq!(fallback.queries(), 0);
+            forget().await;
+
+            for _ in 0..8 {
+                primary.push_udp(ScriptedAction::HoldOpen);
+                primary.push_tcp(ScriptedAction::HoldOpen);
+            }
+            let start = std::time::Instant::now();
+            assert_eq!(addr(&wire_answer(&handler, &req).await), "1.2.3.4");
+            assert!(start.elapsed() < Duration::from_secs(4));
+            assert_eq!(fallback.queries(), 1);
+        }
+
+        #[tokio::test]
         async fn alias_of_a_blocked_name_is_blocked_until_the_rule_is_removed() {
             use hickory_proto::rr::rdata::CNAME;
             if !mark_supported_or_fail() {
@@ -1478,6 +1521,7 @@ mod tests {
                         vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
                         33,
                     )],
+                    ..Default::default()
                 });
             handler.renew_engines(redirect_engine, resolve_engine).await;
 
@@ -1527,6 +1571,7 @@ mod tests {
                         vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
                         30,
                     )],
+                    ..Default::default()
                 });
 
             handler.renew_engines(redirect_engine, resolve_engine).await;
@@ -1556,6 +1601,7 @@ mod tests {
                         vec![Ipv4Addr::LOCALHOST.into()],
                         30,
                     )],
+                    ..Default::default()
                 },
                 &pool,
                 Arc::new(NoopDnsResultSink),
@@ -1578,7 +1624,7 @@ mod tests {
             item.insert_time -= std::time::Duration::from_secs(30);
             old_runtime.cache.insert_raw(key, Arc::new(item)).await;
             let (_, resolve_engine) = DnsRequestHandler::test_engines_with_pool(
-                ChainDnsServerInitInfo { dns_rules: vec![rule], redirect_rules: vec![] },
+                ChainDnsServerInitInfo { dns_rules: vec![rule], ..Default::default() },
                 &pool,
             );
             handler.renew_dns_rules(resolve_engine).await;
@@ -1846,6 +1892,7 @@ mod tests {
                         vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
                         30,
                     )],
+                    ..Default::default()
                 });
             handler.renew_redirect_rules(redirect_engine).await;
 

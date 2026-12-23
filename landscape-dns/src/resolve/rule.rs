@@ -2,6 +2,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::future::Either;
 use hickory_proto::rr::{
     RData, Record, RecordType,
     rdata::{
@@ -127,9 +128,39 @@ pub struct ResolveRuleParams {
     /// CAKE tin minor: `1..=4` selects a class, `QOS_UNSET` means unset.
     pub qos: u8,
     pub upstream: DnsUpstreamConfig,
+    pub fallback_upstream: Option<DnsUpstreamConfig>,
     pub matcher: RuntimeRuleMatcher,
     pub flow_id: u32,
     pub pool: Arc<ResolvePool>,
+}
+
+/// How long the upstream may take before the fallback is asked as well. Leaves
+/// the fallback time to answer before clients give up, commonly after 5s.
+const FALLBACK_DELAY: Duration = Duration::from_secs(2);
+
+#[derive(Debug)]
+struct RuleUpstream {
+    resolver: Arc<PooledResolver>,
+    enable_ip_validation: bool,
+}
+
+impl RuleUpstream {
+    fn new(
+        pool: &ResolvePool,
+        flow_id: u32,
+        dns_mark: u32,
+        config: &DnsUpstreamConfig,
+    ) -> Option<Self> {
+        Some(Self {
+            resolver: pool.get_or_create(flow_id, dns_mark, config)?,
+            enable_ip_validation: config.enable_ip_validation.unwrap_or(false),
+        })
+    }
+
+    fn gives_same_answers_as(&self, other: &Self) -> bool {
+        self.enable_ip_validation == other.enable_ip_validation
+            && Arc::ptr_eq(&self.resolver, &other.resolver)
+    }
 }
 
 #[derive(Debug)]
@@ -140,9 +171,8 @@ pub struct DNSResolveRuntime {
     filter: FilterResult,
     flow_id: u32,
     mark: DnsRuntimeMarkInfo,
-    resolver: Arc<PooledResolver>,
-
-    enable_ip_validation: bool,
+    upstream: RuleUpstream,
+    fallback: Option<RuleUpstream>,
     failure_log: FailureLog,
 }
 
@@ -180,6 +210,7 @@ impl DNSResolveRuntime {
             mark: mark_config,
             qos,
             upstream,
+            fallback_upstream,
             matcher,
             flow_id,
             pool,
@@ -187,12 +218,18 @@ impl DNSResolveRuntime {
         let span = tracing::info_span!("dns_rule", flow_id = flow_id);
         let _ = span.enter();
 
-        let enable_ip_validation = upstream.enable_ip_validation.unwrap_or(false);
         let dns_mark = SocketMark::get_dns_mark(mark_config, flow_id);
-        let Some(resolver) = pool.get_or_create(flow_id, dns_mark, &upstream) else {
+        let Some(upstream) = RuleUpstream::new(&pool, flow_id, dns_mark, &upstream) else {
             tracing::warn!(rule_id = %rule_id, flow_id = flow_id, "skip DNS rule: failed to build resolver");
             return None;
         };
+        let fallback = fallback_upstream.and_then(|config| {
+            let fallback = RuleUpstream::new(&pool, flow_id, dns_mark, &config);
+            if fallback.is_none() {
+                tracing::warn!(rule_id = %rule_id, flow_id = flow_id, "DNS rule runs without fallback: failed to build resolver");
+            }
+            fallback
+        });
 
         let mark = DnsRuntimeMarkInfo { mark: mark_config, priority: order as u16, qos };
         Some(DNSResolveRuntime {
@@ -201,9 +238,9 @@ impl DNSResolveRuntime {
             order,
             filter,
             flow_id,
-            resolver,
+            upstream,
+            fallback,
             mark,
-            enable_ip_validation,
             failure_log: FailureLog::default(),
         })
     }
@@ -212,8 +249,12 @@ impl DNSResolveRuntime {
         self.rule_id == next.rule_id
             && self.filter == next.filter
             && self.mark.qos == next.mark.qos
-            && self.enable_ip_validation == next.enable_ip_validation
-            && Arc::ptr_eq(&self.resolver, &next.resolver)
+            && self.upstream.gives_same_answers_as(&next.upstream)
+            && match (&self.fallback, &next.fallback) {
+                (Some(fallback), Some(next)) => fallback.gives_same_answers_as(next),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     pub fn mark(&self) -> &DnsRuntimeMarkInfo {
@@ -222,7 +263,7 @@ impl DNSResolveRuntime {
 
     #[cfg(test)]
     pub(crate) fn shared_resolver(&self) -> &Arc<PooledResolver> {
-        &self.resolver
+        &self.upstream.resolver
     }
 
     pub fn filter_mode(&self) -> FilterResult {
@@ -247,13 +288,13 @@ impl DNSResolveRuntime {
         domain: &ParsedDomain,
         query_type: RecordType,
     ) -> DnsResult<Vec<Record>> {
-        let answer = self.query_upstream(domain, query_type).await?;
+        let answer = self.lookup_answer(domain, query_type).await?;
         if answer.response_code != hickory_proto::op::ResponseCode::NoError
             || answer.records.is_empty()
         {
             return Err(DnsServiceError::Protocol(answer.response_code));
         }
-        Ok(self.validate_answer(answer).records)
+        Ok(answer.records)
     }
 
     pub(crate) async fn lookup_answer(
@@ -261,15 +302,30 @@ impl DNSResolveRuntime {
         domain: &ParsedDomain,
         query_type: RecordType,
     ) -> DnsResult<DnsAnswer> {
-        self.query_upstream(domain, query_type).await.map(|answer| self.validate_answer(answer))
+        let primary = self.query_upstream(&self.upstream, domain, query_type);
+        let Some(fallback) = &self.fallback else {
+            return primary.await;
+        };
+        let fallback = self.query_upstream(fallback, domain, query_type);
+        tokio::pin!(primary, fallback);
+        match tokio::time::timeout(FALLBACK_DELAY, &mut primary).await {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(_)) => fallback.await,
+            Err(_) => match futures_util::future::select(primary, fallback).await {
+                Either::Left((Err(_), other)) => other.await,
+                Either::Right((Err(_), other)) => other.await,
+                Either::Left((answer, _)) | Either::Right((answer, _)) => answer,
+            },
+        }
     }
 
     async fn query_upstream(
         &self,
+        upstream: &RuleUpstream,
         domain: &ParsedDomain,
         query_type: RecordType,
     ) -> DnsResult<DnsAnswer> {
-        self.resolver.current().lookup(domain, query_type).await.map_err(|err| {
+        let answer = upstream.resolver.current().lookup(domain, query_type).await.map_err(|err| {
             if matches!(err, hickory_resolver::net::NetError::Timeout) {
                 return DnsServiceError::Timeout;
             }
@@ -277,23 +333,22 @@ impl DNSResolveRuntime {
                 tracing::error!(flow_id = self.flow_id, rule_id = %self.rule_id, domain = %domain.raw(), %err, suppressed, "DNS resolution failed");
             }
             DnsServiceError::Internal
-        })
+        })?;
+        Ok(if upstream.enable_ip_validation { retain_global_addrs(answer) } else { answer })
     }
+}
 
-    fn validate_answer(&self, mut answer: DnsAnswer) -> DnsAnswer {
-        if self.enable_ip_validation {
-            answer.records.retain_mut(|record| match &mut record.data {
-                RData::A(A(ipv4)) => is_global_ipv4(ipv4),
-                RData::AAAA(AAAA(ipv6)) => is_global_ipv6(ipv6),
-                RData::HTTPS(HTTPS(svcb)) | RData::SVCB(svcb) => {
-                    retain_global_hints(svcb);
-                    true
-                }
-                _ => true,
-            });
+fn retain_global_addrs(mut answer: DnsAnswer) -> DnsAnswer {
+    answer.records.retain_mut(|record| match &mut record.data {
+        RData::A(A(ipv4)) => is_global_ipv4(ipv4),
+        RData::AAAA(AAAA(ipv6)) => is_global_ipv6(ipv6),
+        RData::HTTPS(HTTPS(svcb)) | RData::SVCB(svcb) => {
+            retain_global_hints(svcb);
+            true
         }
-        answer
-    }
+        _ => true,
+    });
+    answer
 }
 
 /// Clients may connect to address hints without an A/AAAA lookup.

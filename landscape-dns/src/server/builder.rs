@@ -99,6 +99,14 @@ impl EngineBuilder {
                 tracing::warn!(rule_id = %rule.id, upstream_id = %rule.upstream_id, "skip DNS rule with missing upstream");
                 continue;
             };
+            dependencies.upstream_ids.extend(rule.fallback_upstream_id);
+            let fallback_upstream = rule.fallback_upstream_id.and_then(|id| {
+                let fallback = upstreams.get(&id);
+                if fallback.is_none() {
+                    tracing::warn!(rule_id = %rule.id, upstream_id = %id, "DNS rule runs without its missing fallback upstream");
+                }
+                fallback.cloned()
+            });
             let Some(matcher) = self.build_rule_matcher(rule.source, true, &mut dependencies).await
             else {
                 continue;
@@ -110,6 +118,7 @@ impl EngineBuilder {
                 mark: rule.mark,
                 qos: rule.qos.map_or(QOS_UNSET, |q| q.minor()),
                 upstream: upstream.clone(),
+                fallback_upstream,
                 matcher,
                 flow_id,
                 pool: self.resolvers.clone(),
@@ -285,6 +294,7 @@ mod tests {
             enable: true,
             filter: Default::default(),
             upstream_id,
+            fallback_upstream_id: None,
             mark: Default::default(),
             qos: None,
             source,
@@ -321,6 +331,7 @@ mod tests {
             enable: true,
             filter: Default::default(),
             upstream_id: upstream.id,
+            fallback_upstream_id: None,
             mark: Default::default(),
             qos: None,
             source: vec![
@@ -512,6 +523,7 @@ mod tests {
             enable: true,
             filter: Default::default(),
             upstream_id,
+            fallback_upstream_id: None,
             // Direct action: SO_MARK stays 0x8000 regardless of the flow.
             mark: FlowMark::from(0x0100),
             qos: None,
@@ -523,6 +535,27 @@ mod tests {
 
     fn first_resolver(engine: &ResolveEngine) -> Arc<crate::upstream::pool::PooledResolver> {
         engine.iter().next().expect("expected a resolve rule").1.shared_resolver().clone()
+    }
+
+    #[tokio::test]
+    async fn fallback_upstream_uses_the_egress_of_the_rule() {
+        let builder = empty_builder().await;
+        let (primary, fallback) = (DnsUpstreamConfig::default(), DnsUpstreamConfig::default());
+        let rule = DNSRuleConfig {
+            fallback_upstream_id: Some(fallback.id),
+            ..direct_rule(10, vec![], primary.id)
+        };
+        for upstreams in [vec![primary.clone()], vec![primary.clone(), fallback.clone()]] {
+            // A missing fallback does not disable the rule.
+            let count = upstreams.len();
+            let (_, engine, dependencies) =
+                builder.build_flow(7, vec![rule.clone()], vec![], vec![], upstreams).await;
+            assert_eq!(engine.iter().count(), 1);
+            assert_eq!(dependencies.upstream_ids, HashSet::from([primary.id, fallback.id]));
+            let keys = builder.resolvers.keys();
+            assert_eq!(keys.len(), count);
+            assert!(keys.iter().all(|(mark, _)| *mark == 0x8000));
+        }
     }
 
     #[tokio::test]

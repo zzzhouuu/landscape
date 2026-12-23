@@ -26,6 +26,7 @@ pub struct Model {
     pub enable: bool,
     pub filter: DBJson,
     pub upstream_id: DBId,
+    pub fallback_upstream_id: Option<DBId>,
     /// Kept in the table for legacy rows; no longer used by the rule model
     /// (source-address binding moved to the upstream config).
     pub bind_config: DBJson,
@@ -64,6 +65,7 @@ impl TryFromModel<Model> for DNSRuleConfig {
             enable: entity.enable,
             filter: decode_json(entity.filter, "filter")?,
             upstream_id: entity.upstream_id,
+            fallback_upstream_id: entity.fallback_upstream_id,
             mark: FlowMark::from(entity.mark as u16),
             qos: entity.qos.and_then(|v| u8::try_from(v).ok().and_then(QosClass::from_minor)),
             source: serde_json::from_str(&entity.source).map_err(|e| {
@@ -90,6 +92,7 @@ impl UpdateActiveModel<ActiveModel> for DNSRuleConfig {
         active.enable = Set(self.enable);
         active.filter = Set(serde_json::to_value(self.filter).unwrap());
         active.upstream_id = Set(self.upstream_id);
+        active.fallback_upstream_id = Set(self.fallback_upstream_id);
         active.mark = Set(self.mark.into());
         active.source = Set(serde_json::to_string(&self.source).unwrap());
         active.flow_id = Set(self.flow_id);

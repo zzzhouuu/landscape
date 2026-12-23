@@ -104,6 +104,7 @@ export function createDnsRule(obj: Partial<DNSRuleConfig> = {}): DNSRuleConfig {
     qos: obj?.qos ?? null,
     update_at: obj?.update_at,
     upstream_id: obj?.upstream_id ?? "",
+    fallback_upstream_id: obj?.fallback_upstream_id ?? null,
   };
 }
 

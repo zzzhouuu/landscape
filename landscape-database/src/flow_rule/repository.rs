@@ -539,6 +539,7 @@ mod cascade_delete_tests {
             enable: true,
             filter: FilterResult::default(),
             upstream_id: Uuid::new_v4(),
+            fallback_upstream_id: None,
             mark: Default::default(),
             qos: None,
             source: vec![],

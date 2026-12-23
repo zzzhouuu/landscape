@@ -75,6 +75,7 @@ mod m20261220_000000_iface_lifecycle;
 mod m20261220_000001_lan_pending_detaches;
 mod m20261221_000000_wan_session;
 mod m20261221_000001_enrolled_device_topology;
+mod m20261223_000000_dns_rule_fallback_upstream;
 mod tables;
 
 pub struct Migrator;
@@ -156,6 +157,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261220_000001_lan_pending_detaches::Migration),
             Box::new(m20261221_000000_wan_session::Migration),
             Box::new(m20261221_000001_enrolled_device_topology::Migration),
+            Box::new(m20261223_000000_dns_rule_fallback_upstream::Migration),
         ]
     }
 }

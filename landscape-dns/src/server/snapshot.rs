@@ -10,10 +10,7 @@ use landscape_common::system::config::CacheRuntimeConfig;
 use crate::{
     domain::ParsedDomain,
     resolve::{
-        RuntimeSnapshot,
-        cache::{CacheDNSItem, CacheHandle},
-        engine::ResolveEngine,
-        local::LocalResolver,
+        RuntimeSnapshot, cache::CacheHandle, engine::ResolveEngine, local::LocalResolver,
         redirect::RedirectEngine,
     },
     server::persist::{PersistedEntry, RestoredEntry},
@@ -138,15 +135,9 @@ impl SnapshotStore {
             if rule.answers_key() != entry.answers_key {
                 continue;
             }
-            let item = CacheDNSItem {
-                answer,
-                mark: rule.mark().clone(),
-                insert_time,
-                min_ttl: entry.min_ttl,
-                filter: rule.filter_mode(),
-                matched_rule_id: Some(rule.get_config_id()),
-                matched_rule_order: Some(rule.order()),
-            };
+            let item =
+                CacheHandle::resolver_cache_entry(rule, domain.raw_arc(), query_type, answer)
+                    .into_item(insert_time, entry.min_ttl);
             if current.cache.is_servable(&item) {
                 let key = (domain.raw_arc().clone(), query_type);
                 current.cache.insert_raw(key, Arc::new(item)).await;
@@ -233,15 +224,10 @@ impl SnapshotStore {
                 {
                     continue;
                 }
-                let new_item = CacheDNSItem {
-                    answer: cache_item.answer.clone(),
-                    mark: resolver.mark().clone(),
-                    insert_time: cache_item.insert_time,
-                    min_ttl: cache_item.min_ttl,
-                    filter: resolver.filter_mode(),
-                    matched_rule_id: Some(resolver.get_config_id()),
-                    matched_rule_order: Some(resolver.order()),
-                };
+                let answer = cache_item.answer.clone();
+                let new_item =
+                    CacheHandle::resolver_cache_entry(resolver, domain, *req_type, answer)
+                        .into_item(cache_item.insert_time, cache_item.min_ttl);
 
                 if new_cache.is_servable(&new_item) {
                     new_cache.insert_raw((domain.clone(), *req_type), Arc::new(new_item)).await;

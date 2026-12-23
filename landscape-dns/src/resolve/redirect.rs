@@ -6,9 +6,7 @@ use uuid::Uuid;
 use landscape_common::system::metric::dns::DnsOutcome;
 
 use crate::domain::ParsedDomain;
-use crate::resolve::{
-    answer::response_code_for, local::LocalDnsAnswerProvider, rule::DNSRedirectRuntime,
-};
+use crate::resolve::{local::LocalDnsAnswerProvider, rule::DNSRedirectRuntime};
 
 /// Outcome of a matched redirect rule. `redirect_id` and
 /// `dynamic_redirect_source` identify the rule for the check API.
@@ -18,15 +16,6 @@ pub struct RedirectAnswer {
     pub outcome: DnsOutcome,
     pub redirect_id: Option<Uuid>,
     pub dynamic_redirect_source: Option<String>,
-}
-
-impl RedirectAnswer {
-    /// The protocol response code this redirect answer implies: redirect
-    /// answers are served with NoError (including empty/blocked ones), the
-    /// same behavior the live path had before.
-    pub fn response_code(&self) -> hickory_proto::op::ResponseCode {
-        response_code_for(self.outcome)
-    }
 }
 
 /// Whitelist of metadata-only query types that carry no redirect answer and

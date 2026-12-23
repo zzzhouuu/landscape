@@ -118,11 +118,22 @@ type CacheKey = (Arc<str>, RecordType);
 pub(crate) type DNSCache = Cache<CacheKey, Arc<CacheDNSItem>>;
 
 /// A cache rebuild reinserts the entry with its original timestamp.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct CacheExpiry {
     max_age: Duration,
     /// How long past expiry an answer may be served; `None` unless optimistic.
     max_stale: Option<Duration>,
+}
+
+impl From<&CacheRuntimeConfig> for CacheExpiry {
+    fn from(config: &CacheRuntimeConfig) -> Self {
+        Self {
+            max_age: Duration::from_secs(config.cache_ttl.into()),
+            max_stale: config
+                .optimistic
+                .then(|| Duration::from_secs(config.optimistic_max_stale.into())),
+        }
+    }
 }
 
 impl CacheExpiry {
@@ -175,6 +186,20 @@ pub(crate) struct CacheEntry {
     pub(crate) filter: FilterResult,
     pub(crate) matched_rule_id: Option<Uuid>,
     pub(crate) matched_rule_order: Option<u32>,
+}
+
+impl CacheEntry {
+    pub(crate) fn into_item(self, insert_time: Instant, min_ttl: u32) -> CacheDNSItem {
+        CacheDNSItem {
+            answer: self.answer,
+            mark: self.mark,
+            insert_time,
+            min_ttl,
+            filter: self.filter,
+            matched_rule_id: self.matched_rule_id,
+            matched_rule_order: self.matched_rule_order,
+        }
+    }
 }
 
 /// A cached answer with TTLs already adjusted for the client.
@@ -255,12 +280,7 @@ impl CacheHandle {
         sink: Arc<dyn DnsResultSink>,
     ) -> Self {
         let config = runtime_config.load_full();
-        let expiry = CacheExpiry {
-            max_age: Duration::from_secs(config.cache_ttl.into()),
-            max_stale: config
-                .optimistic
-                .then(|| Duration::from_secs(config.optimistic_max_stale.into())),
-        };
+        let expiry = CacheExpiry::from(&*config);
         let claims = Arc::<Mutex<MarkClaims>>::default();
         let evicted_claims = claims.clone();
         Self {
@@ -283,6 +303,11 @@ impl CacheHandle {
             sink,
             active: RwLock::new(true),
         }
+    }
+
+    /// Whether a config change affects settings fixed when a cache is built.
+    pub fn needs_rebuild(old: &CacheRuntimeConfig, new: &CacheRuntimeConfig) -> bool {
+        old.cache_capacity != new.cache_capacity || CacheExpiry::from(old) != CacheExpiry::from(new)
     }
 
     /// Whether this cache may still answer with the entry, fresh or stale.
@@ -408,7 +433,7 @@ impl CacheHandle {
             return None;
         }
         let remaining = item.remaining_ttl();
-        let stale = remaining == 0 || item.insert_time.elapsed() >= self.expiry.fresh_for(&item);
+        let stale = item.insert_time.elapsed() >= self.expiry.fresh_for(&item);
         let ttl = if stale {
             self.runtime_config.load().optimistic_answer_ttl.min(item.min_ttl)
         } else {
@@ -470,15 +495,7 @@ impl CacheHandle {
     }
 
     pub async fn insert(&self, entry: CacheEntry) {
-        let CacheEntry {
-            domain_key,
-            query_type,
-            answer,
-            mark,
-            filter,
-            matched_rule_id,
-            matched_rule_order,
-        } = entry;
+        let answer = &entry.answer;
         let record_ttl = answer.records.iter().map(|r| r.ttl).min();
         let min_ttl = match record_ttl {
             Some(ttl) if !answer.is_negative => ttl,
@@ -489,16 +506,8 @@ impl CacheHandle {
             }
         };
 
-        let cache_item = Arc::new(CacheDNSItem {
-            answer,
-            mark,
-            insert_time: Instant::now(),
-            min_ttl,
-            filter,
-            matched_rule_id,
-            matched_rule_order,
-        });
-        let key = (domain_key, query_type);
+        let key = (entry.domain_key.clone(), entry.query_type);
+        let cache_item = Arc::new(entry.into_item(Instant::now(), min_ttl));
         self.failures.invalidate(&key).await;
         if min_ttl == 0 {
             // Not cacheable, but the client still connects to these addresses,
@@ -513,15 +522,7 @@ impl CacheHandle {
     /// Marks the addresses of an answer that is served but must not be cached,
     /// leaving any cached entry in place.
     pub fn mark_uncached(&self, entry: CacheEntry) {
-        self.record_marks(&CacheDNSItem {
-            answer: entry.answer,
-            mark: entry.mark,
-            insert_time: Instant::now(),
-            min_ttl: 0,
-            filter: entry.filter,
-            matched_rule_id: entry.matched_rule_id,
-            matched_rule_order: entry.matched_rule_order,
-        });
+        self.record_marks(&entry.into_item(Instant::now(), 0));
     }
 
     fn record_marks(&self, item: &CacheDNSItem) {

@@ -232,7 +232,7 @@ impl LandscapeDnsServer {
 
     /// Aggregate DNS health derived from the per-flow state snapshots.
     pub async fn service_status(&self) -> DnsServiceStatus {
-        let running = self.current_run().is_some_and(|run| !run.token.is_cancelled());
+        let running = self.is_running();
         let statuses = {
             let flows = self.flow_dns_server.lock().await;
             flows.values().map(|entry| entry.snapshot().status()).collect::<Vec<_>>()
@@ -280,7 +280,7 @@ impl LandscapeDnsServer {
     }
 
     pub(crate) async fn failed_flow_ids(&self) -> Vec<u32> {
-        if self.current_run().is_none_or(|run| run.token.is_cancelled()) {
+        if !self.is_running() {
             return Vec::new();
         }
         self.flow_dns_server
@@ -672,19 +672,7 @@ mod tests {
         CacheFile::new(path.clone()).save(&PersistedCaches::from([(7, vec![entry])]));
 
         let mut config = CacheRuntimeConfig { persist: true, ..test_cache_runtime_config() };
-        let server = LandscapeDnsServer::new(DnsServiceDeps {
-            listen_port: 0,
-            metric_reporter: Default::default(),
-            cache_runtime: config.clone(),
-            doh: None,
-            local_answer_provider: None,
-            doh_advertise_provider: None,
-            lan_device_directory: LanDeviceDirectory::new_for_test(),
-            lan_hostname_config: test_lan_hostname_config(),
-            result_sink: Arc::new(NoopDnsResultSink),
-            socket_registrar: Arc::new(NoopFlowSocketRegistrar),
-            cache_file: Some(path.clone()),
-        });
+        let server = test_dns_server_with(config.clone(), Some(path.clone()));
         let restart = async || {
             server.start_service().await;
             server
@@ -754,10 +742,18 @@ mod tests {
     }
 
     fn test_dns_server() -> LandscapeDnsServer {
-        let mut server = LandscapeDnsServer::new(DnsServiceDeps {
-            listen_port: 53,
+        test_dns_server_with(test_cache_runtime_config(), None)
+    }
+
+    fn test_dns_server_with(
+        cache_runtime: CacheRuntimeConfig,
+        cache_file: Option<PathBuf>,
+    ) -> LandscapeDnsServer {
+        LandscapeDnsServer::new(DnsServiceDeps {
+            // 避免测试环境绑定特权端口 53:改用内核分配的临时端口
+            listen_port: 0,
             metric_reporter: DnsMetricReporter::default(),
-            cache_runtime: test_cache_runtime_config(),
+            cache_runtime,
             doh: None,
             local_answer_provider: None,
             doh_advertise_provider: None,
@@ -765,11 +761,8 @@ mod tests {
             lan_hostname_config: test_lan_hostname_config(),
             result_sink: Arc::new(NoopDnsResultSink),
             socket_registrar: Arc::new(NoopFlowSocketRegistrar),
-            cache_file: None,
-        });
-        // 避免测试环境绑定特权端口 53:改用内核分配的临时端口
-        server.udp_listener_addr = "[::]:0".parse().unwrap();
-        server
+            cache_file,
+        })
     }
 
     async fn refresh_full(server: &LandscapeDnsServer, flow_id: u32) {

@@ -9,7 +9,7 @@ use landscape_common::{
 };
 use landscape_core::lan_device::LanDeviceDirectory;
 
-use crate::{domain::ParsedDomain, resolve::answer::response_code_for};
+use crate::domain::ParsedDomain;
 
 mod arpa;
 mod ddr;
@@ -31,20 +31,6 @@ pub use ports::{DohAdvertiseProvider, LocalDnsAnswerProvider};
 pub enum LocalAnswer {
     Answered { records: Vec<Record>, outcome: DnsOutcome },
     Empty { outcome: DnsOutcome },
-}
-
-impl LocalAnswer {
-    /// The protocol response code this local answer implies. Local stages
-    /// own their answer, so the code is derived from the business outcome
-    /// (NXDOMAIN for negative classifications, ServFail for local errors,
-    /// NoError otherwise).
-    pub fn response_code(&self) -> hickory_proto::op::ResponseCode {
-        match self {
-            LocalAnswer::Answered { outcome, .. } | LocalAnswer::Empty { outcome } => {
-                response_code_for(*outcome)
-            }
-        }
-    }
 }
 
 /// Local answers that never leave the resolver: blocked TLDs, localhost, the

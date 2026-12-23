@@ -114,9 +114,10 @@ pub(crate) struct DnsQueryAnswer {
 }
 
 impl DnsQueryAnswer {
-    pub fn local(records: Vec<Record>, outcome: DnsOutcome, code: ResponseCode) -> Self {
+    /// An answer the resolver owns; its response code follows from `outcome`.
+    pub fn local(records: Vec<Record>, outcome: DnsOutcome) -> Self {
         Self {
-            dns: DnsAnswer::new(records, code),
+            dns: DnsAnswer::new(records, response_code_for(outcome)),
             outcome,
             authoritative: true,
             stale: false,
@@ -127,7 +128,7 @@ impl DnsQueryAnswer {
 /// Default protocol response code for a business outcome, used by stages that
 /// own their answer (redirect, local, cache) and as the fallback for failures
 /// without a specific upstream code.
-pub(crate) fn response_code_for(outcome: DnsOutcome) -> ResponseCode {
+fn response_code_for(outcome: DnsOutcome) -> ResponseCode {
     match outcome {
         DnsOutcome::NxDomain => ResponseCode::NXDomain,
         DnsOutcome::Error => ResponseCode::ServFail,

@@ -181,6 +181,7 @@ pub(crate) fn redirect_test_handler_with_addrs(
 #[allow(clippy::module_inception)]
 mod tests {
     use super::*;
+    use crate::resolve::cache::CacheHandle;
     use hickory_proto::op::ResponseCode;
     use hickory_proto::rr::rdata::A;
     use hickory_proto::rr::{RData, Record, RecordType};
@@ -196,8 +197,15 @@ mod tests {
     use std::{
         net::{IpAddr, Ipv4Addr, Ipv6Addr},
         sync::Arc,
+        time::Duration,
     };
     use uuid::Uuid;
+
+    async fn age_entry(cache: &CacheHandle, key: &(Arc<str>, RecordType), by: Duration) {
+        let mut item = (*cache.get(key).await.unwrap()).clone();
+        item.insert_time -= by;
+        cache.insert_raw(key.clone(), Arc::new(item)).await;
+    }
 
     #[derive(Default)]
     struct RecordingSink(std::sync::Mutex<Vec<landscape_common::domain::flow::FlowMarkInfo>>);
@@ -711,7 +719,6 @@ mod tests {
         };
         use hickory_proto::op::{MessageType, OpCode, Query};
         use hickory_proto::rr::Name;
-        use std::time::Duration;
 
         fn server_rule(server: &ScriptedDnsServer, native: bool) -> DNSRuntimeRule {
             DNSRuntimeRule {
@@ -1046,9 +1053,7 @@ mod tests {
                     assert_eq!(hit.answers[0].record_type(), RecordType::CNAME);
                     assert!(hit.answers[0].ttl <= cap);
                     assert_eq!(server.queries(), 2);
-                    let mut item = (*runtime.cache.get(&key).await.unwrap()).clone();
-                    item.insert_time -= Duration::from_secs(u64::from(cap));
-                    runtime.cache.insert_raw(key, Arc::new(item)).await;
+                    age_entry(&runtime.cache, &key, Duration::from_secs(u64::from(cap))).await;
                 }
                 let fresh = wire_answer(&handler, &req).await;
                 assert_eq!(fresh.answers[0].record_type(), RecordType::A);
@@ -1689,9 +1694,7 @@ mod tests {
                 .await;
             let old_runtime = handler.snapshot.load_full();
             let key = (Arc::from("cached.example."), RecordType::A);
-            let mut item = (*old_runtime.cache.get(&key).await.unwrap()).clone();
-            item.insert_time -= std::time::Duration::from_secs(30);
-            old_runtime.cache.insert_raw(key, Arc::new(item)).await;
+            age_entry(&old_runtime.cache, &key, Duration::from_secs(30)).await;
             let (_, resolve_engine) = DnsRequestHandler::test_engines_with_pool(
                 ChainDnsServerInitInfo { dns_rules: vec![rule], ..Default::default() },
                 &pool,
@@ -1791,7 +1794,7 @@ mod tests {
     #[tokio::test]
     async fn persisted_cache_is_restored_only_where_it_still_applies() {
         use crate::server::persist::PersistedEntry;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let rule = DNSRuntimeRule {
             mark: FlowMark::from(0x0100),
@@ -1829,9 +1832,7 @@ mod tests {
         // Time passed before the restart counts towards the TTL.
         let key = (Arc::from("kept.example."), RecordType::A);
         let cache = &old.snapshot.load_full().cache;
-        let mut aged = (*cache.get(&key).await.unwrap()).clone();
-        aged.insert_time = Instant::now() - Duration::from_secs(40);
-        cache.insert_raw(key, Arc::new(aged)).await;
+        age_entry(cache, &key, Duration::from_secs(40)).await;
 
         let bytes = serde_json::to_vec(&old.persisted_cache()).unwrap();
         let entries: Vec<PersistedEntry> = serde_json::from_slice(&bytes).unwrap();
@@ -1956,9 +1957,7 @@ mod tests {
             )
             .await;
         let old = handler.snapshot.load_full();
-        let mut item = (*old.cache.get(&key).await.unwrap()).clone();
-        item.insert_time -= std::time::Duration::from_secs(30);
-        old.cache.insert_raw(key.clone(), Arc::new(item)).await;
+        age_entry(&old.cache, &key, Duration::from_secs(30)).await;
         assert!(old.cache.get(&key).await.is_some());
         config
             .store(Arc::new(CacheRuntimeConfig { cache_ttl: 10, ..test_cache_runtime_config(5) }));
@@ -1995,9 +1994,7 @@ mod tests {
             .await;
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         let old = handler.snapshot.load_full();
-        let mut item = (*old.cache.get(&key).await.unwrap()).clone();
-        item.insert_time -= std::time::Duration::from_secs(2);
-        old.cache.insert_raw(key.clone(), Arc::new(item)).await;
+        age_entry(&old.cache, &key, Duration::from_secs(2)).await;
         old.cache.run_pending_tasks().await;
         old.cache.refresh_marks();
         assert!(sink.0.lock().unwrap().is_empty());

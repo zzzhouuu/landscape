@@ -56,6 +56,12 @@ pub enum DnsOutcome {
     Error,    // 异常
 }
 
+impl DnsOutcome {
+    pub fn is_cache_hit(self) -> bool {
+        matches!(self, Self::Hit | Self::Stale)
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct DnsMetric {

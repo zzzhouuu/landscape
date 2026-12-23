@@ -17,6 +17,8 @@ use crate::sqlite::{logical_main_size_bytes, run_write_tx};
 /// 延迟统计排除的 status;与内存窗口一致,仅 Normal/NxDomain 计入。
 /// NxDomain 含大量本地/缓存秒回查询(拦截 TLD、缓存 NXDOMAIN、被类型过滤的 NXDOMAIN),
 /// 耗时 0~1ms,故 p50/p95/p99 显示 1ms 属正常,并非 filter 等被计入。
+/// 与 `DnsOutcome::is_cache_hit` 保持一致
+const CACHE_HIT: &str = "'\"hit\"', '\"stale\"'";
 const LATENCY_EXCLUDE: &str =
     "'\"block\"', '\"filter\"', '\"error\"', '\"local\"', '\"hit\"', '\"stale\"'";
 
@@ -723,14 +725,14 @@ pub(crate) async fn query_dns_summary(
     let mut base_qb = QueryBuilder::<Sqlite>::new(format!(
         "SELECT
             COUNT(*),
-            COUNT(CASE WHEN status IN ('\"hit\"', '\"stale\"') THEN 1 END),
+            COUNT(CASE WHEN status IN ({CACHE_HIT}) THEN 1 END),
             COUNT(CASE WHEN status NOT IN ('\"block\"', '\"filter\"', '\"error\"') THEN 1 END),
             COUNT(CASE WHEN query_type = 'A' AND status NOT IN ('\"block\"', '\"filter\"', '\"error\"') THEN 1 END),
-            COUNT(CASE WHEN query_type = 'A' AND status IN ('\"hit\"', '\"stale\"') THEN 1 END),
+            COUNT(CASE WHEN query_type = 'A' AND status IN ({CACHE_HIT}) THEN 1 END),
             COUNT(CASE WHEN query_type = 'AAAA' AND status NOT IN ('\"block\"', '\"filter\"', '\"error\"') THEN 1 END),
-            COUNT(CASE WHEN query_type = 'AAAA' AND status IN ('\"hit\"', '\"stale\"') THEN 1 END),
+            COUNT(CASE WHEN query_type = 'AAAA' AND status IN ({CACHE_HIT}) THEN 1 END),
             COUNT(CASE WHEN query_type NOT IN ('A', 'AAAA') AND status NOT IN ('\"block\"', '\"filter\"', '\"error\"') THEN 1 END),
-            COUNT(CASE WHEN query_type NOT IN ('A', 'AAAA') AND status IN ('\"hit\"', '\"stale\"') THEN 1 END),
+            COUNT(CASE WHEN query_type NOT IN ('A', 'AAAA') AND status IN ({CACHE_HIT}) THEN 1 END),
             COUNT(CASE WHEN status = '\"block\"' THEN 1 END),
             COUNT(CASE WHEN status = '\"filter\"' THEN 1 END),
             COUNT(CASE WHEN status = '\"nxdomain\"' THEN 1 END),

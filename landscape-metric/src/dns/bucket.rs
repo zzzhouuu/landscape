@@ -47,7 +47,7 @@ impl DnsCounters {
 
         let effective =
             !matches!(metric.status, DnsOutcome::Block | DnsOutcome::Filter | DnsOutcome::Error);
-        let hit = matches!(metric.status, DnsOutcome::Hit | DnsOutcome::Stale);
+        let hit = metric.status.is_cache_hit();
         if effective {
             self.total_effective_queries += 1;
             match metric.query_type.as_str() {

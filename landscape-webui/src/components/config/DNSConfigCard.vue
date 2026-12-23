@@ -182,7 +182,11 @@ async function saveBlock(save: () => Promise<void>) {
       </n-form>
       <n-text depth="3">{{ t("config.dns_transports") }}</n-text>
     </n-card>
-    <n-card :title="t('config.guard_title')" segmented id="dns-guard-config">
+    <n-card
+      :title="t('config.dns_guard_title')"
+      segmented
+      id="dns-guard-config"
+    >
       <template #header-extra>
         <n-button
           type="primary"

@@ -21,7 +21,7 @@ export default {
   cache_persist_desc:
     "Save the cache on a clean stop or restart and restore it on start. Not saved on power loss",
 
-  guard_title: "DNS Bypass Protection",
+  dns_guard_title: "DNS Bypass Protection",
   save_guard: "Save Bypass Protection",
   guard_redirect_plain: "Take Over Port 53",
   guard_redirect_plain_desc:

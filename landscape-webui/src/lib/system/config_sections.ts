@@ -51,7 +51,7 @@ export const CONFIG_SECTION_TITLE_KEYS: Record<ConfigSectionId, string> = {
   ui: "config.ui_title",
   dns_cache: "config.dns_title",
   doh: "config.doh_title",
-  dns_guard: "config.guard_title",
+  dns_guard: "config.dns_guard_title",
   time: "config.time_title",
   lan_hostname: "config.lan_hostname_title",
   connect_metric: "config.connect_metric_title",

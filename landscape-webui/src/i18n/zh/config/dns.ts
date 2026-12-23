@@ -17,7 +17,7 @@ export default {
   cache_persist: "缓存存盘",
   cache_persist_desc: "正常停止或重启时保存缓存，启动后恢复；异常断电不会保存",
 
-  guard_title: "DNS 防绕过",
+  dns_guard_title: "DNS 防绕过",
   save_guard: "保存防绕过配置",
   guard_redirect_plain: "接管 53 端口",
   guard_redirect_plain_desc: "局域网设备发往公网 DNS 的查询改由本机应答",

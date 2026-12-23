@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::future::Either;
+use hickory_proto::op::ResponseCode;
 use hickory_proto::rr::{
     RData, Record, RecordType,
     rdata::{
@@ -327,15 +328,17 @@ impl DNSResolveRuntime {
         };
         let fallback = self.query_upstream(fallback, domain, query_type);
         tokio::pin!(primary, fallback);
-        match tokio::time::timeout(FALLBACK_DELAY, &mut primary).await {
-            Ok(Ok(answer)) => Ok(answer),
-            Ok(Err(_)) => fallback.await,
+        let (failed, other) = match tokio::time::timeout(FALLBACK_DELAY, &mut primary).await {
+            Ok(result) if is_answered(&result) => return result,
+            Ok(result) => (result, fallback),
             Err(_) => match futures_util::future::select(primary, fallback).await {
-                Either::Left((Err(_), other)) => other.await,
-                Either::Right((Err(_), other)) => other.await,
-                Either::Left((answer, _)) | Either::Right((answer, _)) => answer,
+                Either::Left((result, _)) | Either::Right((result, _)) if is_answered(&result) => {
+                    return result;
+                }
+                Either::Left(failed) | Either::Right(failed) => failed,
             },
-        }
+        };
+        other.await.or(failed)
     }
 
     async fn query_upstream(
@@ -355,6 +358,14 @@ impl DNSResolveRuntime {
         })?;
         Ok(if upstream.enable_ip_validation { retain_global_addrs(answer) } else { answer })
     }
+}
+
+/// Whether another upstream has nothing to add. Public servers refuse queries
+/// beyond their rate limit with SERVFAIL or REFUSED.
+fn is_answered(result: &DnsResult<DnsAnswer>) -> bool {
+    result.as_ref().is_ok_and(|answer| {
+        !matches!(answer.response_code, ResponseCode::ServFail | ResponseCode::Refused)
+    })
 }
 
 fn retain_global_addrs(mut answer: DnsAnswer) -> DnsAnswer {

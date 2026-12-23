@@ -1302,7 +1302,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn fallback_answers_only_when_the_upstream_does_not() {
+        async fn fallback_answers_when_the_upstream_fails_or_refuses() {
             if !mark_supported_or_fail() {
                 return;
             }
@@ -1324,12 +1324,26 @@ mod tests {
 
             assert_eq!(addr(&wire_answer(&handler, &req).await), "1.2.3.4");
             forget().await;
-            // SERVFAIL is an answer about the name: the upstream itself works.
-            primary.push_udp(ScriptedAction::Code(ResponseCode::ServFail));
-            let failed = wire_answer(&handler, &req).await;
-            assert_eq!(failed.metadata.response_code, ResponseCode::ServFail);
+            // The name does not exist: another upstream has nothing to add.
+            primary.push_udp(ScriptedAction::Code(ResponseCode::NXDomain));
+            let missing = wire_answer(&handler, &req).await;
+            assert_eq!(missing.metadata.response_code, ResponseCode::NXDomain);
             assert_eq!(fallback.queries(), 0);
             forget().await;
+
+            // Public servers refuse queries beyond their rate limit.
+            for code in [ResponseCode::ServFail, ResponseCode::Refused] {
+                primary.push_udp(ScriptedAction::Code(code));
+                assert_eq!(addr(&wire_answer(&handler, &req).await), "1.2.3.4");
+                forget().await;
+            }
+            assert_eq!(fallback.queries(), 2);
+            primary.push_udp(ScriptedAction::Code(ResponseCode::Refused));
+            fallback.push_udp(ScriptedAction::Code(ResponseCode::ServFail));
+            let failed = wire_answer(&handler, &req).await;
+            assert_eq!(failed.metadata.response_code, ResponseCode::ServFail);
+            assert_eq!(fallback.queries(), 3);
+            handler.snapshot.load_full().cache.forget_failures();
 
             for _ in 0..8 {
                 primary.push_udp(ScriptedAction::HoldOpen);
@@ -1338,7 +1352,7 @@ mod tests {
             let start = std::time::Instant::now();
             assert_eq!(addr(&wire_answer(&handler, &req).await), "1.2.3.4");
             assert!(start.elapsed() < Duration::from_secs(4));
-            assert_eq!(fallback.queries(), 1);
+            assert_eq!(fallback.queries(), 4);
         }
 
         #[tokio::test]

@@ -83,6 +83,30 @@ pub struct LandscapeConfig {
     pub gateway: LandscapeGatewayConfig,
 }
 
+impl LandscapeConfig {
+    /// A backup must be valid without the repairs used for an existing local config.
+    pub fn validate_for_import(&self) -> Result<(), crate::domain::init::InitConfigError> {
+        fn check(
+            path: &str,
+            section: &impl RuntimeConfigSource,
+        ) -> Result<(), crate::domain::init::InitConfigError> {
+            section.validate().map_err(|error| crate::domain::init::InitConfigError::Invalid {
+                reason: format!("config.{path}: {error}"),
+            })
+        }
+
+        check("metric.connect", &self.metric.connect)?;
+        check("metric.dns", &self.metric.dns)?;
+        check("self_monitor", &self.self_monitor)?;
+        check("dns.cache", &self.dns.cache)?;
+        check("dns.doh", &self.dns.doh)?;
+        check("lan_hostname", &self.lan_hostname)?;
+        check("time", &self.time)?;
+        check("gateway", &self.gateway)?;
+        Ok(())
+    }
+}
+
 impl Serialize for LandscapeConfig {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         Self::serialize(self, s)
@@ -157,6 +181,7 @@ impl RuntimeConfig {
          Self-monitor: {:?}\n\
           [Time]\n\
           Enabled: {}\n\
+          NTP Server Enabled: {}\n\
           NTP Servers: {}\n\
           Sync Interval: {}s\n\
           Timeout: {}s\n\
@@ -176,6 +201,7 @@ impl RuntimeConfig {
             self.metric_dns,
             self.self_monitor,
             self.time.enabled,
+            self.time.server_enabled,
             self.time.servers.join(", "),
             self.time.sync_interval_secs,
             self.time.timeout_secs,

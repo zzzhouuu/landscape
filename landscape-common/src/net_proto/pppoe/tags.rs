@@ -1,3 +1,5 @@
+use bytes::{Buf, BufMut};
+
 macro_rules! pppoe_tags {
     ( $( { $num:expr, $name:ident, $comment:expr, $type:ty } ),* $(,)? ) => {
         #[derive(Debug, Clone)]
@@ -14,59 +16,49 @@ macro_rules! pppoe_tags {
 
         impl PPPoETag {
             pub fn from_bytes(data: &[u8]) -> Vec<PPPoETag> {
+                Self::parse(data).unwrap_or_default()
+            }
+
+            pub fn parse(mut data: &[u8]) -> Option<Vec<PPPoETag>> {
                 let mut tags = vec![];
-                let mut start_index = 0;
-                loop {
-                    if 4 + start_index > data.len() {
+                while !data.is_empty() {
+                    let tag_type = data.try_get_u16().ok()?;
+                    let len = usize::from(data.try_get_u16().ok()?);
+                    // RFC 2516 §5 and Appendix A. Unknown tags do not end the list.
+                    if tag_type == 0 {
+                        if len != 0 { return None; }
+                        tags.push(Self::EndOfList(EmptyTag));
                         break;
                     }
-                    let tag_type = u16::from_be_bytes([data[start_index], data[start_index + 1]]);
-                    let tag_len = u16::from_be_bytes([data[start_index + 2], data[start_index + 3]]);
-                    let next_index = 4 + start_index + tag_len as usize;
-                    if next_index > data.len() {
-                        break;
-                    }
-                    let tag_data = if tag_len == 0 {
-                        vec![]
-                    } else {
-                        data[start_index + 4..next_index].to_vec()
-                    };
-                    match tag_type {
+                    let (value, rest) = data.split_at_checked(len)?;
+                    data = rest;
+                    let tag = match tag_type {
                         $(
-                            $num => {
-                                let option = <$type as TagDefined>::decode(&tag_data);
-                                if let Some(option) = option {
-                                    tags.push(Self::$name(option));
-                                } else {
-                                    tags.push(PPPoETag::Other($num, tag_data.to_vec()));
-                                }
-                            }
+                            $num => <$type as TagDefined>::decode(value)
+                                .map(Self::$name)
+                                .unwrap_or_else(|| Self::Other(tag_type, value.to_vec())),
                         )*
-                        tag_type_value => {
-                            tags.push(PPPoETag::Other(tag_type_value, tag_data.to_vec()));
-                            break;
-                        },
-                    }
-                    start_index = next_index;
+                        _ => Self::Other(tag_type, value.to_vec()),
+                    };
+                    tags.push(tag);
                 }
-                tags
+                Some(tags)
+            }
+
+            pub fn write_to(self, out: &mut impl BufMut) {
+                let (code, data) = match self {
+                    $(Self::$name(value) => ($num, <$type as TagDefined>::encode(value)),)*
+                    Self::Other(code, data) => (code, data),
+                };
+                out.put_u16(code);
+                out.put_u16(data.len() as u16);
+                out.put_slice(&data);
             }
 
             pub fn decode_options(self) -> Vec<u8> {
-                match self {
-                    $(
-                        PPPoETag::$name(value) => {
-                            let data = <$type as TagDefined>::encode(value);
-                            let length = data.len() as u16;
-                            [($num as u16).to_be_bytes().to_vec(), length.to_be_bytes().to_vec(), data]
-                                .concat()
-                        }
-                    )*
-                    PPPoETag::Other(tag_code, data) => {
-                        let length = data.len() as u16;
-                        [tag_code.to_be_bytes().to_vec(), length.to_be_bytes().to_vec(), data].concat()
-                    }
-                }
+                let mut out = Vec::new();
+                self.write_to(&mut out);
+                out
             }
         }
     }
@@ -109,15 +101,22 @@ impl TagDefined for Vec<u8> {
     }
 }
 
+impl TagDefined for u16 {
+    fn decode(data: &[u8]) -> Option<Self> {
+        Some(u16::from_be_bytes(data.try_into().ok()?))
+    }
+
+    fn encode(self) -> Vec<u8> {
+        self.to_be_bytes().to_vec()
+    }
+}
+
 impl TagDefined for u32 {
     fn decode(data: &[u8]) -> Option<Self>
     where
         Self: Sized,
     {
-        if data.len() != 4 {
-            return None;
-        }
-        Some(u32::from_be_bytes([data[0], data[1], data[2], data[3]]))
+        Some(u32::from_be_bytes(data.try_into().ok()?))
     }
 
     fn encode(self) -> Vec<u8> {
@@ -139,9 +138,32 @@ pppoe_tags! {
     {0x0110, RelaySessionId, "0x0110: Relay-Session-Id", Vec<u8>},
     {0x0111, HURL, "0x0111: HURL", Vec<u8>},
     {0x0112, MOTM, "0x0112: MOTM", Vec<u8>},
-    {0x0120, PPPMaxPayload, "0x0120: PPP-Max-Payload", u32},
+    {0x0120, PPPMaxPayload, "0x0120: PPP-Max-Payload", u16},
     {0x0121, IPRouteAdd, "0x0121: IP_Route_Add", Vec<u8>},
     {0x0201, ServiceNameError, "0x0201: Service-Name-Error", Vec<u8>},
     {0x0202, ACSystemError, "0x0202: AC-System-Error", Vec<u8>},
     {0x0203, GenericError, "0x0203: Generic-Error", Vec<u8>},
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_tags_do_not_hide_host_uniq_and_end_of_list_stops_parsing() {
+        let raw = [0x40, 4, 0, 1, 7, 1, 3, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 1, 3, 0, 4, 0, 0, 0, 2];
+        assert!(matches!(
+            PPPoETag::parse(&raw).unwrap().as_slice(),
+            [PPPoETag::Other(0x4004, _), PPPoETag::HostUniq(1), PPPoETag::EndOfList(_)]
+        ));
+        assert!(PPPoETag::parse(&raw[..12]).is_none());
+        assert!(PPPoETag::parse(&[0, 0, 0, 1, 7]).is_none());
+    }
+
+    #[test]
+    fn max_payload_uses_two_octets() {
+        let wire = [1, 0x20, 0, 2, 5, 0xdc];
+        assert_eq!(PPPoETag::PPPMaxPayload(1500).decode_options(), wire);
+        assert!(matches!(PPPoETag::from_bytes(&wire).as_slice(), [PPPoETag::PPPMaxPayload(1500)]));
+    }
 }

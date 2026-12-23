@@ -20,6 +20,9 @@ dashmap = { workspace = true }
 futures-util = { workspace = true, features = ["std"] }
 idna = { workspace = true }
 libc = { workspace = true }
+md-5 = { workspace = true }
+nix = { workspace = true, features = ["net", "socket", "uio"] }
+socket2 = { workspace = true }
 pem = { workspace = true }
 regex = { workspace = true }
 rustls = { workspace = true }
@@ -27,6 +30,7 @@ rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
+sysinfo = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time", "net"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }

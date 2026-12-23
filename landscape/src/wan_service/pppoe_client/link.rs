@@ -1,3 +1,4 @@
+use bytes::Buf;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, Instant, sleep};
 
@@ -10,6 +11,8 @@ use super::{
     DEFAULT_TIMEOUT, ETH_P_PPOED, MAX_DISCOVERY_RETRIES, PPPoEClientConfig, PppoeError,
     PppoeResult, SessionPacket, parse_session_packet,
 };
+
+const MAX_DISCOVERY_DELAY: Duration = Duration::from_secs(15);
 
 /// The session confirmed by PADS.
 #[derive(Clone)]
@@ -34,6 +37,7 @@ pub(crate) struct PppoeLink {
 struct RequestSession {
     server_mac: Vec<u8>,
     ac_cookie: Option<Vec<u8>>,
+    relay: Option<Vec<u8>>,
 }
 
 enum DiscoveryState {
@@ -89,14 +93,7 @@ impl PppoeLink {
                     match &mut state {
                         DiscoveryState::Discovering => {
                             if let Some(req) = handle_discovery(&raw, config, host_uniq)? {
-                                send_padr(
-                                    config,
-                                    host_uniq,
-                                    &req.server_mac,
-                                    req.ac_cookie.clone(),
-                                    tx,
-                                )
-                                .await?;
+                                send_padr(config, host_uniq, &req, tx).await?;
                                 state = DiscoveryState::RequestSession { req };
                                 retries = 0;
                                 timeout_sleep.as_mut().reset(
@@ -119,31 +116,17 @@ impl PppoeLink {
                     }
                 }
                 _ = &mut timeout_sleep => {
-                    let req = match &mut state {
-                        DiscoveryState::Discovering => {
-                            retries += 1;
-                            if retries > MAX_DISCOVERY_RETRIES {
-                                return Err(PppoeError::DiscoveryTimeout);
-                            }
-                            send_padi(config, host_uniq, tx).await?;
-                            None
-                        }
-                        DiscoveryState::RequestSession { req } => {
-                            retries += 1;
-                            if retries > MAX_DISCOVERY_RETRIES {
-                                return Err(PppoeError::DiscoveryTimeout);
-                            }
-                            Some(req)
-                        }
-                    };
-
-                    if let Some(req) = req {
-                        send_padr(config, host_uniq, &req.server_mac, req.ac_cookie.clone(), tx)
-                            .await?;
+                    if retries >= MAX_DISCOVERY_RETRIES {
+                        return Err(PppoeError::DiscoveryTimeout);
                     }
-                    timeout_sleep.as_mut().reset(
-                        Instant::now() + Duration::from_secs(DEFAULT_TIMEOUT),
-                    );
+                    retries += 1;
+                    match &state {
+                        DiscoveryState::Discovering => send_padi(config, host_uniq, tx).await?,
+                        DiscoveryState::RequestSession { req } => send_padr(config, host_uniq, req, tx).await?,
+                    }
+                    // RFC 2516 §8. PADI and PADR each start their own backoff.
+                    let delay = Duration::from_secs(DEFAULT_TIMEOUT << retries).min(MAX_DISCOVERY_DELAY);
+                    timeout_sleep.as_mut().reset(Instant::now() + delay);
                 }
             }
         }
@@ -164,15 +147,15 @@ impl PppoeLink {
     }
 }
 
-pub(crate) fn extract_l2(data: &[u8]) -> Option<(&[u8], &[u8])> {
-    if data.len() < 14 {
-        return None;
-    }
-    Some((&data[6..12], &data[12..]))
+pub(super) fn extract_l2(data: &[u8]) -> Option<(&[u8; 6], u16, &[u8])> {
+    let (_, rest) = data.split_first_chunk::<6>()?;
+    let (src, mut payload) = rest.split_first_chunk::<6>()?;
+    let ethertype = payload.try_get_u16().ok()?;
+    Some((src, ethertype, payload))
 }
 
-/// RFC 2516 §5.4: a PADO/PADS carrying one of the error tags means the AC
-/// refuses to serve the request (Service-Name mismatch, no resources, ...).
+/// RFC 2516 Appendix A defines the discovery error tags. We treat them
+/// as a refusal in both PADO and PADS, after matching Host-Uniq.
 pub(crate) fn discovery_tag_error(tag: &PPPoETag) -> Option<String> {
     let (name, msg): (&str, &Vec<u8>) = match tag {
         PPPoETag::ServiceNameError(msg) => ("Service-Name-Error", msg),
@@ -192,38 +175,48 @@ fn handle_discovery(
     config: &PPPoEClientConfig,
     host_uniq: u32,
 ) -> PppoeResult<Option<RequestSession>> {
-    let Some((src_mac, eth_payload)) = extract_l2(raw) else {
+    let Some((src_mac, ETH_P_PPOED, payload)) = extract_l2(raw) else {
         return Ok(None);
     };
-    if eth_payload.len() < 4 || u16::from_be_bytes([eth_payload[0], eth_payload[1]]) != ETH_P_PPOED
-    {
-        return Ok(None);
-    }
-    let Some(frame) = PPPoEFrame::new(&eth_payload[2..]) else {
+    let Some(frame) = PPPoEFrame::parse(payload) else {
         return Ok(None);
     };
-    if !frame.is_offer() {
+    if !frame.is_offer() || frame.sid != 0 {
         return Ok(None);
     }
 
     let mut ac_cookie = None;
+    let mut relay = None;
+    let mut service_matches = false;
     let mut ac_name = None;
     let mut matched = false;
     let mut error_tag = None;
-    for tag in PPPoETag::from_bytes(&frame.payload) {
+    let Some(tags) = PPPoETag::parse(frame.payload) else { return Ok(None) };
+    for tag in tags {
         if error_tag.is_none() {
             error_tag = discovery_tag_error(&tag);
         }
         match tag {
             PPPoETag::HostUniq(id) => matched = id == host_uniq,
             PPPoETag::AcCookie(cookie) => ac_cookie = Some(cookie),
-            PPPoETag::AcName(name) => ac_name = Some(name),
+            PPPoETag::AcName(name) if ac_name.is_none() => ac_name = Some(name),
+            PPPoETag::RelaySessionId(id) if relay.is_none() => relay = Some(id),
+            PPPoETag::AcName(_) | PPPoETag::RelaySessionId(_) => return Ok(None),
+            PPPoETag::ServiceName(name) => service_matches |= name.is_empty(),
             _ => {}
         }
     }
 
     if !matched {
         tracing::debug!(iface = %config.iface_name, chain = config.chain_id, "ignoring PADO for another discovery");
+        return Ok(None);
+    }
+
+    // Only the configured AC can refuse this discovery attempt.
+    if let Some(allowed) = config.ac_name.as_deref().filter(|name| !name.is_empty())
+        && ac_name.as_deref() != Some(allowed.as_bytes())
+    {
+        tracing::debug!(iface = %config.iface_name, expected_ac = %allowed, "ignoring PADO from non-matching AC");
         return Ok(None);
     }
 
@@ -236,23 +229,12 @@ fn handle_discovery(
         return Err(PppoeError::DiscoveryRejected(reason));
     }
 
-    if let Some(ref allowed) = config.ac_name
-        && !allowed.is_empty()
-    {
-        let received = ac_name.as_ref().map(|n| String::from_utf8_lossy(n).into_owned());
-        if received.as_deref() != Some(allowed.as_str()) {
-            tracing::info!(
-                iface = %config.iface_name,
-                expected_ac = %allowed,
-                ?received,
-                "ignoring PADO from non-matching AC"
-            );
-            return Ok(None);
-        }
+    // RFC 2516 §5.2. We requested the empty Service-Name in PADI.
+    if ac_name.is_none() || !service_matches {
+        return Ok(None);
     }
-
     tracing::info!(iface = %config.iface_name, "received matching PADO");
-    Ok(Some(RequestSession { server_mac: src_mac.to_vec(), ac_cookie }))
+    Ok(Some(RequestSession { server_mac: src_mac.to_vec(), ac_cookie, relay }))
 }
 
 fn handle_session_confirm(
@@ -261,14 +243,10 @@ fn handle_session_confirm(
     host_uniq: u32,
     server_mac: &[u8],
 ) -> PppoeResult<Option<u16>> {
-    let Some((src_mac, eth_payload)) = extract_l2(raw) else {
+    let Some((src_mac, ETH_P_PPOED, payload)) = extract_l2(raw) else {
         return Ok(None);
     };
-    if eth_payload.len() < 4 || u16::from_be_bytes([eth_payload[0], eth_payload[1]]) != ETH_P_PPOED
-    {
-        return Ok(None);
-    }
-    let Some(frame) = PPPoEFrame::new(&eth_payload[2..]) else {
+    let Some(frame) = PPPoEFrame::parse(payload) else {
         return Ok(None);
     };
     if !frame.is_confirm() {
@@ -278,14 +256,18 @@ fn handle_session_confirm(
         return Ok(None);
     }
 
+    let mut services = 0;
     let mut matched = false;
     let mut error_tag = None;
-    for tag in PPPoETag::from_bytes(&frame.payload) {
+    let Some(tags) = PPPoETag::parse(frame.payload) else { return Ok(None) };
+    for tag in tags {
         if error_tag.is_none() {
             error_tag = discovery_tag_error(&tag);
         }
-        if let PPPoETag::HostUniq(id) = tag {
-            matched = id == host_uniq;
+        match tag {
+            PPPoETag::HostUniq(id) => matched = id == host_uniq,
+            PPPoETag::ServiceName(_) => services += 1,
+            _ => {}
         }
     }
 
@@ -303,12 +285,14 @@ fn handle_session_confirm(
         return Err(PppoeError::DiscoveryRejected(reason));
     }
 
-    if frame.sid == 0 || frame.sid == 0xffff {
+    // Error PADS may use SID zero. Only a valid confirmation starts LCP.
+    if services != 1 || frame.sid == 0 || frame.sid == 0xffff {
         tracing::error!(
             iface = %config.iface_name,
             session_id = frame.sid,
-            "access concentrator used a forbidden session id (RFC 2516)"
+            services, "ignoring invalid PPPoE session confirmation"
         );
+        return Ok(None);
     }
 
     tracing::info!(
@@ -326,24 +310,23 @@ async fn send_padi(
     tx: &mut mpsc::Sender<Vec<u8>>,
 ) -> PppoeResult<()> {
     tracing::info!(iface = %config.iface_name, host_uniq, "sending PADI");
-    let l2 = super::build_l2_header(&MacAddr::broadcast().octets(), config.iface_mac, ETH_P_PPOED);
     let frame = PPPoEFrame::get_discover_with_host_uniq(host_uniq);
-    let packet: Vec<u8> = [l2.to_vec(), frame.convert_to_payload()].concat();
-    tx.send(packet).await.map_err(|_| PppoeError::ChannelClosed)?;
-    Ok(())
+    super::send_frame(&MacAddr::broadcast().octets(), config.iface_mac, ETH_P_PPOED, frame, tx)
+        .await
 }
 
 async fn send_padr(
     config: &PPPoEClientConfig,
     host_uniq: u32,
-    server_mac: &[u8],
-    ac_cookie: Option<Vec<u8>>,
+    req: &RequestSession,
     tx: &mut mpsc::Sender<Vec<u8>>,
 ) -> PppoeResult<()> {
     tracing::info!(iface = %config.iface_name, host_uniq, "sending PADR");
-    let l2 = super::build_l2_header(server_mac, config.iface_mac, ETH_P_PPOED);
-    let frame = PPPoEFrame::get_request(host_uniq, ac_cookie);
-    let packet: Vec<u8> = [l2.to_vec(), frame.convert_to_payload()].concat();
-    tx.send(packet).await.map_err(|_| PppoeError::ChannelClosed)?;
-    Ok(())
+    let mut frame = PPPoEFrame::get_request(host_uniq, req.ac_cookie.clone());
+    // RFC 2516 Appendix A. The relay identifier is opaque, including on retry.
+    if let Some(id) = &req.relay {
+        PPPoETag::RelaySessionId(id.clone()).write_to(&mut frame.payload);
+        frame.length = frame.payload.len() as u16;
+    }
+    super::send_frame(&req.server_mac, config.iface_mac, ETH_P_PPOED, frame, tx).await
 }

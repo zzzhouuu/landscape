@@ -8,6 +8,7 @@ export default {
   "dhcp.range_start_out_of_subnet": "地址池起始 IP ({ip}) 不在 /{mask} 子网内",
   "dhcp.range_start_equals_server_ip":
     "地址池起始 IP ({ip}) 不能与服务端 IP 相同",
+  "dhcp.range_includes_server_ip": "DHCP 地址池不能包含服务端 IP ({ip})",
   "dhcp.range_end_out_of_subnet": "地址池结束 IP ({ip}) 不在 /{mask} 子网内",
   "dhcp.invalid_range_order":
     "地址池结束 IP ({end}) 必须大于或等于起始 IP ({start})",
@@ -15,6 +16,7 @@ export default {
   "dhcp.empty_option_value": "{option} 不能为空",
   "dhcp.non_ascii_option_value": "{option} 仅允许包含 ASCII 字符",
   "dhcp.option_value_too_long": "{option} 长度过长（{len} 字节，上限 {max}）",
+  "dhcp.invalid_ntp_servers": "选项 42 需要 1 至 63 个有效的单播 IPv4 地址",
   "dhcp.invalid_vendor_hex": "VendorExtensions 必须是偶数长度的十六进制字符串",
   "dhcp.invalid_relay_agent_info":
     "RelayAgentInformation 内容为空或超过 255 字节上限",

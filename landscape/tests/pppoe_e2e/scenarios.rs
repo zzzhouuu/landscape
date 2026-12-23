@@ -74,6 +74,15 @@ async fn basic_connect_and_stop() {
         .await
         .expect("client should reach Running after full negotiation");
 
+    use landscape_common::domain::wan::link::{PppoeRuntime, SessionRuntime};
+    let runtime = client.runtime.load_full();
+    let SessionRuntime::Pppoe(PppoeRuntime::Online { primary_dns, secondary_dns, .. }) = &*runtime
+    else {
+        panic!("expected an online PPPoE session");
+    };
+    assert_eq!(*primary_dns, Some([192, 0, 2, 53].into()));
+    assert_eq!(*secondary_dns, Some([192, 0, 2, 54].into()));
+
     client.stop_and_join(Duration::from_secs(15)).expect("client should stop cleanly");
     server.wait().expect("server should observe the client termination");
     drop(env);
@@ -287,4 +296,71 @@ async fn ebpf_pipeline_attaches_and_detaches() {
 
     server.wait().expect("server should observe the client termination");
     drop(env);
+}
+
+#[tokio::test]
+#[ignore = "requires root, veth pairs and eBPF; run with --include-ignored"]
+async fn online_lcp_restart_replaces_wan_state_in_same_session() {
+    check_restart("restart-online", ScriptedServerMode::RestartOnline, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires root, veth pairs and eBPF; run with --include-ignored"]
+async fn chap_response_then_lcp_restart_in_same_session() {
+    check_restart("restart-chap", ScriptedServerMode::RestartDuringChap, 0);
+}
+
+fn check_restart(scenario: &str, mode: ScriptedServerMode, withdrawals: u64) {
+    require_root();
+    let _cleanup = MapSpaceCleanup::new(scenario);
+    let cfg = EnvConfig::default();
+    let env = PPPoETestEnv::up(&cfg).unwrap();
+    let mut server = start_scripted_server(
+        env.server_ns().to_string(),
+        env.server_iface().to_string(),
+        env.server_mac(),
+        mode,
+    );
+    let client = start_client(env.client_ns(), scenario, env.client_info(), &spec_from(&cfg));
+    let wait = Duration::from_secs(15);
+    if withdrawals > 0 {
+        server.established(wait).expect("initial NCP negotiation");
+    }
+    server.established(wait).expect("new NCP negotiation");
+    server.wait_keepalive_echo(wait).expect("new data path installed");
+    let session = client.link.snapshot().session;
+    assert_eq!(session.epoch, withdrawals, "only withdraw previously published WAN state");
+    let iface = session.iface().unwrap();
+    assert_eq!(iface.mtu, Some(1400));
+    assert_eq!(iface.ipcp.unwrap().local.octets(), [10, 0, 0, 101]);
+    client.stop_and_join(wait).unwrap();
+    server.wait().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires root, veth pairs and eBPF; run with --include-ignored"]
+async fn online_ipcp_retry_then_gateway_change() {
+    require_root();
+    let scenario = "ipcp-gateway";
+    let _cleanup = MapSpaceCleanup::new(scenario);
+    let cfg = EnvConfig::default();
+    let env = PPPoETestEnv::up(&cfg).unwrap();
+    let mut server = start_scripted_server(
+        env.server_ns().to_string(),
+        env.server_iface().to_string(),
+        env.server_mac(),
+        ScriptedServerMode::ReconfigureIpcp,
+    );
+    let client = start_client(env.client_ns(), scenario, env.client_info(), &spec_from(&cfg));
+    let wait = Duration::from_secs(15);
+    server.established(wait).unwrap();
+    server.wait_keepalive_echo(wait).unwrap();
+    let session = client.link.snapshot().session;
+    assert_eq!(session.epoch, 1, "only the gateway change should withdraw the WAN state");
+    let iface = session.iface().unwrap();
+    assert_eq!(iface.ipcp.unwrap().local.octets(), [10, 0, 0, 100]);
+    assert_eq!(iface.ipcp.unwrap().peer.octets(), [10, 0, 0, 2]);
+    assert!(iface.v6_linklocal.is_some());
+    client.stop_and_join(wait).unwrap();
+    server.wait().unwrap();
 }

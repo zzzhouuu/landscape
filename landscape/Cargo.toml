@@ -32,7 +32,6 @@ sha2 = { workspace = true }
 # rusty_network_manager = "0.5.1"
 tokio-stream = { workspace = true }
 zbus = { workspace = true }
-sysinfo = { workspace = true }
 uuid = { workspace = true }
 async-trait = { workspace = true }
 arc-swap = { workspace = true }
@@ -67,6 +66,8 @@ cidr = { workspace = true }
 hickory-proto = { workspace = true, features = ["serde"] }
 socket2 = { workspace = true }
 serde = { workspace = true }
+serde_ignored = { workspace = true }
+serde_path_to_error = { workspace = true }
 serde_json = { workspace = true }
 
 chrono = { workspace = true }

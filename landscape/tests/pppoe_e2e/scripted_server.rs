@@ -23,6 +23,12 @@ pub(super) enum ScriptedServerMode {
     /// afterwards; the server keeps serving so the client must redial and
     /// establish a second session (notified again via `established`).
     SuccessThenPadt,
+    /// Restart LCP after the first installation, keeping the original SID.
+    RestartOnline,
+    /// Repeat the final IPCP request, then replace the gateway without restarting LCP.
+    ReconfigureIpcp,
+    /// Send another Configure-Request in place of the first CHAP Success.
+    RestartDuringChap,
     /// Rejects PAP via LCP Protocol-Reject (a fatal error for the client).
     ProtocolRejectPap,
 }
@@ -188,6 +194,11 @@ fn scripted_server_loop(
     let mut sent_ipv6cp_peer_request = false;
     let mut notified_established = false;
     let mut sent_padt = false;
+    let mut restarted = false;
+    let chap = matches!(mode, ScriptedServerMode::RestartDuringChap);
+    let mut authenticated = false;
+    let mut rechallenged = false;
+    let mut repeated_ipcp = false;
     // Current session id; bumped when a SuccessThenPadt session is torn
     // down so stale frames of the terminated session are ignored.
     let mut session_id = 0x1234_u16;
@@ -210,6 +221,9 @@ fn scripted_server_loop(
         let source_mac = MacAddr::from_arry(&packet[6..12]).ok_or("invalid client mac")?;
         client_mac = Some(source_mac);
 
+        if restarted && (frame.code != 0 || frame.sid != session_id) {
+            return Err("unexpected discovery or SID change during LCP restart".into());
+        }
         match frame.code {
             // PADI → PADO
             0x09 => {
@@ -220,7 +234,9 @@ fn scripted_server_loop(
                         host_uniq = Some(id);
                     }
                 }
-                payload.extend(PPPoETag::ServiceName(vec![]).decode_options());
+                PPPoETag::AcName(b"test-ac".to_vec()).write_to(&mut payload);
+                PPPoETag::ServiceName(vec![]).write_to(&mut payload);
+                PPPoETag::RelaySessionId(vec![1, 2, 3, 4]).write_to(&mut payload);
                 if let Some(id) = host_uniq {
                     payload.extend(PPPoETag::HostUniq(id).decode_options());
                 }
@@ -228,14 +244,19 @@ fn scripted_server_loop(
             }
             // PADR → PADS + our LCP config request
             0x19 => {
-                let mut payload = vec![];
-                for tag in PPPoETag::from_bytes(&frame.payload) {
+                let mut payload = PPPoETag::ServiceName(vec![]).decode_options();
+                let tags = PPPoETag::from_bytes(&frame.payload);
+                if !tags.iter().any(|t| matches!(t, PPPoETag::RelaySessionId(v) if v == &[1,2,3,4]))
+                {
+                    return Err("PADR missed relay identifier".into());
+                }
+                for tag in tags {
                     if let PPPoETag::HostUniq(id) = tag {
                         payload.extend(PPPoETag::HostUniq(id).decode_options());
                     }
                 }
                 send_pppoe(fd, source_mac, server_mac, 0x8863, 0x65, session_id, payload)?;
-                let lcp_request = ppp_lcp_request(1, 1492, 0x1020_3040);
+                let lcp_request = ppp_lcp_request(1, 1492, 0x1020_3040, chap);
                 send_session(fd, source_mac, server_mac, session_id, lcp_request)?;
             }
             // Session data
@@ -248,9 +269,24 @@ fn scripted_server_loop(
                 let Some(ppp) = PointToPoint::new(&frame.payload) else {
                     continue;
                 };
+                if chap && !authenticated && (ppp.is_ipcp() || ppp.is_ipv6cp()) {
+                    return Err("NCP started before second CHAP success".into());
+                }
                 if ppp.is_lcp_config() {
                     if ppp.is_request() {
                         send_session(fd, source_mac, server_mac, session_id, ppp.gen_ack())?;
+                        if chap {
+                            let id = if restarted { 2 } else { 1 };
+                            let mut challenge = vec![16];
+                            challenge.extend([id; 16]);
+                            send_session(
+                                fd,
+                                source_mac,
+                                server_mac,
+                                session_id,
+                                ppp_payload(0xc223, 1, id, challenge),
+                            )?;
+                        }
                     }
                     if ppp.is_termination() {
                         send_session(
@@ -263,6 +299,43 @@ fn scripted_server_loop(
                         return Ok(());
                     }
                     if ppp.is_echo_request() {
+                        if chap && notified_established && !rechallenged {
+                            rechallenged = true;
+                            let challenge =
+                                ppp_payload(0xc223, 1, 3, b"\x10abcdefghijklmnoppeer".to_vec());
+                            send_session(fd, source_mac, server_mac, session_id, challenge)?;
+                            continue;
+                        }
+                        if matches!(mode, ScriptedServerMode::ReconfigureIpcp)
+                            && notified_established
+                        {
+                            if !repeated_ipcp {
+                                repeated_ipcp = true;
+                                let retry = ppp_ipcp_request(7, Ipv4Addr::new(10, 0, 0, 1));
+                                send_session(fd, source_mac, server_mac, session_id, retry)?;
+                            }
+                            if !restarted {
+                                continue;
+                            }
+                        }
+                        if matches!(mode, ScriptedServerMode::RestartOnline)
+                            && notified_established
+                            && !restarted
+                        {
+                            restarted = true;
+                            sent_ipcp_nak = false;
+                            sent_ipcp_peer_request = false;
+                            sent_ipv6cp_peer_request = false;
+                            notified_established = false;
+                            send_session(
+                                fd,
+                                source_mac,
+                                server_mac,
+                                session_id,
+                                ppp_lcp_request(11, 1400, 0xaabb_ccdd, false),
+                            )?;
+                            continue;
+                        }
                         // Tear down the first SuccessThenPadt session once
                         // the client's keepalive is provably running: the
                         // negotiation phase also sends an initial echo, so
@@ -302,7 +375,8 @@ fn scripted_server_loop(
                         // only armed after the second session has
                         // re-established: the first session's echo above
                         // triggers the PADT instead.
-                        let keepalive_probe = matches!(mode, ScriptedServerMode::Success)
+                        let keepalive_probe = restarted
+                            || matches!(mode, ScriptedServerMode::Success)
                             || (matches!(mode, ScriptedServerMode::SuccessThenPadt) && sent_padt);
                         if keepalive_probe && notified_established {
                             let _ = keepalive2_tx.send(());
@@ -312,8 +386,34 @@ fn scripted_server_loop(
                             source_mac,
                             server_mac,
                             session_id,
-                            ppp.gen_reply_with_magic(0x1020_3040),
+                            ppp.gen_reply_with_magic(if restarted && !repeated_ipcp {
+                                0xaabb_ccdd
+                            } else {
+                                0x1020_3040
+                            }),
                         )?;
+                    }
+                } else if chap && ppp.is_chap() {
+                    let expected = if rechallenged {
+                        3
+                    } else if restarted {
+                        2
+                    } else {
+                        1
+                    };
+                    if ppp.code != 2 || ppp.id != expected || ppp.payload.first() != Some(&16) {
+                        return Err("unexpected CHAP response".into());
+                    }
+                    let reply = if restarted {
+                        authenticated = true;
+                        ppp_payload(0xc223, 3, ppp.id, b"OK".to_vec())
+                    } else {
+                        restarted = true;
+                        ppp_lcp_request(11, 1400, 0xaabb_ccdd, true)
+                    };
+                    send_session(fd, source_mac, server_mac, session_id, reply)?;
+                    if rechallenged {
+                        let _ = keepalive2_tx.send(());
                     }
                 } else if ppp.is_pap_auth() {
                     if matches!(mode, ScriptedServerMode::ProtocolRejectPap) {
@@ -328,6 +428,15 @@ fn scripted_server_loop(
                     }
                     send_session(fd, source_mac, server_mac, session_id, ppp_pap_ack(ppp.id))?;
                 } else if ppp.is_ipcp() {
+                    if repeated_ipcp && !restarted {
+                        if !ppp.is_ack() || ppp.id != 7 {
+                            return Err("duplicate IPCP request should only trigger an Ack".into());
+                        }
+                        restarted = true;
+                        let changed = ppp_ipcp_request(9, Ipv4Addr::new(10, 0, 0, 2));
+                        send_session(fd, source_mac, server_mac, session_id, changed)?;
+                        continue;
+                    }
                     if ppp.is_request() {
                         if sent_ipcp_nak {
                             send_session(fd, source_mac, server_mac, session_id, ppp.gen_ack())?;
@@ -338,7 +447,10 @@ fn scripted_server_loop(
                                 source_mac,
                                 server_mac,
                                 session_id,
-                                ppp_ipcp_nak(ppp.id, Ipv4Addr::new(10, 0, 0, 100)),
+                                ppp_ipcp_nak(
+                                    ppp.id,
+                                    Ipv4Addr::new(10, 0, 0, if restarted { 101 } else { 100 }),
+                                ),
                             )?;
                         }
                         if !sent_ipcp_peer_request {
@@ -435,10 +547,14 @@ fn send_eth(
     }
 }
 
-fn ppp_lcp_request(id: u8, mru: u16, magic: u32) -> Vec<u8> {
+fn ppp_lcp_request(id: u8, mru: u16, magic: u32, chap: bool) -> Vec<u8> {
     let mut payload = vec![1, 4];
     payload.extend(mru.to_be_bytes());
-    payload.extend([3, 4, 0xc0, 0x23]);
+    if chap {
+        payload.extend([3, 5, 0xc2, 0x23, 5]);
+    } else {
+        payload.extend([3, 4, 0xc0, 0x23]);
+    }
     payload.extend([5, 6]);
     payload.extend(magic.to_be_bytes());
     ppp_payload(0xc021, 1, id, payload)
@@ -454,7 +570,12 @@ fn ppp_pap_ack(id: u8) -> Vec<u8> {
 
 fn ppp_ipcp_nak(id: u8, ip: Ipv4Addr) -> Vec<u8> {
     let ip = ip.octets();
-    ppp_payload(0x8021, 3, id, vec![3, 6, ip[0], ip[1], ip[2], ip[3]])
+    ppp_payload(
+        0x8021,
+        3,
+        id,
+        vec![3, 6, ip[0], ip[1], ip[2], ip[3], 129, 6, 192, 0, 2, 53, 131, 6, 192, 0, 2, 54],
+    )
 }
 
 fn ppp_ipcp_request(id: u8, ip: Ipv4Addr) -> Vec<u8> {

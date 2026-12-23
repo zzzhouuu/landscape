@@ -21,7 +21,7 @@ use landscape_common::domain::dns::dnr::{
     normalize_advertise_domains,
 };
 use landscape_common::domain::lan::dhcpv4::config::{
-    CustomDhcpOption, DHCPv4ServerConfig, DhcpV4DnrOptionConfig,
+    CustomDhcpOption, DHCPv4ServerConfig, DhcpV4DnrOptionConfig, DhcpV4NtpOptionConfig,
 };
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 use landscape_common::event::hub::{IPv4AssignEvent, IPv4AssignEventSender, IPv4AssignInfo};
@@ -680,6 +680,9 @@ fn encode_custom_option_with_defaults(
     server_ip: Ipv4Addr,
     dnr_context: Option<&DhcpV4DnrRuntimeContext>,
 ) -> Result<Option<(u8, Vec<u8>)>, String> {
+    if let CustomDhcpOption::NtpServers(DhcpV4NtpOptionConfig::Local) = opt {
+        return Ok(Some((opt.code(), server_ip.octets().to_vec())));
+    }
     let CustomDhcpOption::Dnr(config) = opt else {
         return opt.to_raw().map(Some);
     };
@@ -768,7 +771,7 @@ pub fn gen_offer(server: &mut DHCPv4Server, frame: &DhcpV4Message) -> Option<Dhc
                 reply.opts_mut().insert(opt.clone());
             } else if let Some(opt) = server.dynamic_requested_option(each_index) {
                 reply.opts_mut().insert(opt);
-            } else {
+            } else if !custom_opts.iter().any(|(code, _)| *code == each_index) {
                 tracing::warn!(
                     "Note: Ignoring unsupported option request {each_index:?} from DHCP client"
                 );
@@ -782,14 +785,9 @@ pub fn gen_offer(server: &mut DHCPv4Server, frame: &DhcpV4Message) -> Option<Dhc
 
     apply_custom_and_filter(&mut reply, custom_opts, &filter_set);
 
-    let hostname = get_hostname(frame);
-    if let Some(client_addr) = server.offer_ip(&chaddr, hostname) {
-        reply.set_yiaddr(client_addr);
-        Some(reply)
-    } else {
-        tracing::error!("dhcp v4 server is full");
-        None
-    }
+    let client_addr = server.offer_ip(&chaddr, get_hostname(frame))?;
+    reply.set_yiaddr(client_addr);
+    Some(reply)
 }
 
 fn gen_ack(
@@ -927,6 +925,35 @@ mod tests {
 
     fn contains_bytes(payload: &[u8], needle: &[u8]) -> bool {
         payload.windows(needle.len()).any(|window| window == needle)
+    }
+
+    #[test]
+    fn local_ntp_is_opt_in_and_uses_this_dhcp_server_address() {
+        let mac = MacAddr::from_str("00:00:00:00:00:01").unwrap();
+        let mut config = DHCPv4ServerConfig::default();
+        let server = DHCPv4Server::init(config.clone());
+        assert!(!server.resolve_options_for_mac(&mac).0.iter().any(|(code, _)| *code == 42));
+        config.server_ip_addr = Ipv4Addr::new(192, 168, 55, 1);
+        config.ip_range_start = Ipv4Addr::new(192, 168, 55, 100);
+        config
+            .custom_options
+            .push(CustomDhcpOption::NtpServers(super::DhcpV4NtpOptionConfig::Local));
+        config.validate().unwrap();
+        let mut server = DHCPv4Server::init(config);
+        assert_eq!(option_payload(&server, &mac, 42), [192, 168, 55, 1]);
+        let mut request = message_with_hlen(6, &mac.octets());
+        let offer = gen_offer(&mut server, &request).unwrap();
+        request.opts_mut().insert(DhcpV4Option::RequestedIpAddress(offer.yiaddr()));
+        request.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Request));
+        let ack = gen_ack(&mut server, &request, 1, None, &NoopMacBindingDataplane).unwrap();
+        for reply in [offer, ack] {
+            let bytes = super::encode_dhcpv4(&reply);
+            let decoded = DhcpV4Message::decode(&mut Decoder::new(&bytes)).unwrap();
+            assert_eq!(
+                decoded.opts().get(OptionCode::NtpServers),
+                Some(&DhcpV4Option::NtpServers(vec![Ipv4Addr::new(192, 168, 55, 1)]))
+            );
+        }
     }
 
     #[test]
@@ -1263,6 +1290,33 @@ mod tests {
         )
         .await;
         assert!(!handled);
+    }
+
+    #[test]
+    fn empty_pool_only_serves_clients_with_static_bindings() {
+        let mut config = DHCPv4ServerConfig::default();
+        config.ip_range_end = Some(config.ip_range_start);
+        config.validate().unwrap();
+
+        let bound = [0x02, 0, 0, 0, 0, 1];
+        let ip = Ipv4Addr::new(192, 168, 5, 10);
+        let device = serde_json::from_value(serde_json::json!({
+            "mac": MacAddr::from(bound), "name": "printer", "ipv4": ip
+        }))
+        .unwrap();
+        let mut server = DHCPv4Server::init_with_enrolled(config, None, vec![device]);
+
+        let unbound = message_with_hlen(6, &[0x02, 0, 0, 0, 0, 2]);
+        assert!(gen_offer(&mut server, &unbound).is_none());
+
+        let mut request = message_with_hlen(6, &bound);
+        let offer = gen_offer(&mut server, &request).unwrap();
+        assert_eq!(offer.yiaddr(), ip);
+        request.opts_mut().insert(DhcpV4Option::MessageType(DhcpV4MessageType::Request));
+        request.opts_mut().insert(DhcpV4Option::RequestedIpAddress(ip));
+        let ack = gen_ack(&mut server, &request, 1, None, &NoopMacBindingDataplane).unwrap();
+        assert_eq!(ack.opts().msg_type(), Some(DhcpV4MessageType::Ack));
+        assert_eq!(ack.yiaddr(), ip);
     }
 
     #[test]

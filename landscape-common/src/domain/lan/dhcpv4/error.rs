@@ -34,6 +34,10 @@ pub enum DhcpConfigError {
     #[api_error(id = "dhcp.range_start_equals_server_ip", status = 422)]
     RangeStartEqualsServerIp { ip: Ipv4Addr },
 
+    #[error("DHCP address pool must exclude server_ip_addr ({ip})")]
+    #[api_error(id = "dhcp.range_includes_server_ip", status = 422)]
+    RangeIncludesServerIp { ip: Ipv4Addr },
+
     #[error("ip_range_end ({ip}) is not in the /{mask} subnet")]
     #[api_error(id = "dhcp.range_end_out_of_subnet", status = 422)]
     RangeEndOutOfSubnet { ip: Ipv4Addr, mask: u8 },
@@ -65,6 +69,10 @@ pub enum DhcpConfigError {
     #[error("RelayAgentInformation payload is empty or exceeds 255 bytes")]
     #[api_error(id = "dhcp.invalid_relay_agent_info", status = 422)]
     InvalidRelayAgentInfo,
+
+    #[error("Option 42 requires 1 to 63 unicast IPv4 addresses")]
+    #[api_error(id = "dhcp.invalid_ntp_servers", status = 422)]
+    InvalidNtpServers,
 
     #[error("Invalid DNR domain '{domain}'")]
     #[api_error(id = "dhcp.invalid_dnr_domain", status = 422)]

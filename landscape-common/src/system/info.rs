@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use sysinfo::System;
@@ -45,12 +47,12 @@ impl Default for LandscapeSystemInfo {
 
 impl LandscapeSystemInfo {
     pub fn new() -> LandscapeSystemInfo {
-        let start_at = System::boot_time();
+        let start_at = System::boot_time().unwrap_or_default();
         let cpu_arch = System::cpu_arch();
-        let host_name = System::host_name();
-        let system_name = System::name();
-        let kernel_version = System::kernel_version();
-        let os_version = System::os_version();
+        let host_name = System::host_name().ok();
+        let system_name = System::name().ok();
+        let kernel_version = System::kernel_version().ok();
+        let os_version = System::os_version().ok();
         let landscape_version = VERSION.to_string();
 
         LandscapeSystemInfo {
@@ -72,11 +74,14 @@ pub struct CpuUsage {
     /// CPU Usage Percentage
     pub usage: f32,
     /// CPU Name
-    pub name: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub name: Arc<str>,
     /// Vendor ID
-    pub vendor_id: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub vendor_id: Arc<str>,
     /// Brand
-    pub brand: String,
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub brand: Arc<str>,
     /// Frequency in MHz
     pub frequency: u64,
     /// Temperature in Celsius (Optional)
@@ -87,10 +92,10 @@ pub struct CpuUsage {
 impl From<&sysinfo::Cpu> for CpuUsage {
     fn from(cpu: &sysinfo::Cpu) -> Self {
         CpuUsage {
-            usage: cpu.cpu_usage(),
-            name: cpu.name().to_string(),
-            vendor_id: cpu.vendor_id().to_string(),
-            brand: cpu.brand().to_string(),
+            usage: cpu.usage(),
+            name: cpu.name().into(),
+            vendor_id: cpu.vendor_id().into(),
+            brand: cpu.brand().into(),
             frequency: cpu.frequency(),
             temperature: None, // Populated later via Components
         }
@@ -129,6 +134,38 @@ impl From<sysinfo::LoadAvg> for LoadAvg {
     }
 }
 
+/// Channel identified from the sensor label. Unrecognized channels remain visible as other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub enum TemperatureSensorKind {
+    CpuPackage,
+    CpuDie,
+    CpuThermal,
+    CpuControl,
+    CpuCore,
+    Nvme,
+    Other,
+}
+
+/// One temperature channel reported by sysinfo. All readings are in degrees Celsius.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct TemperatureSensor {
+    /// OS-provided identifier, which can change after a reboot.
+    pub id: Option<String>,
+    pub label: String,
+    pub kind: TemperatureSensorKind,
+    /// Physical core number if the sensor reports one.
+    pub core_index: Option<usize>,
+    /// Current reading, absent if the sensor cannot be read.
+    pub temperature: Option<f32>,
+    /// Highest temperature reported or observed by sysinfo.
+    pub max: Option<f32>,
+    /// Hardware critical threshold.
+    pub critical: Option<f32>,
+}
+
 /// Landscape Runtime Status
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -138,6 +175,9 @@ pub struct LandscapeStatus {
     /// Global/Package CPU Temperature in Celsius
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
     pub global_cpu_temp: Option<f32>,
+    /// All discovered temperature channels, including non-CPU sensors.
+    #[serde(default)]
+    pub temperature_sensors: Vec<TemperatureSensor>,
     /// Per-CPU Usage Information
     pub cpus: Vec<CpuUsage>,
     /// Memory Usage Information

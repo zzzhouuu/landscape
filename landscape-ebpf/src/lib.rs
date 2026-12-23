@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 pub mod bpf_error;
 pub(crate) mod bpf_rs_shared;
 pub mod dao_ns;
+mod dns_guard;
 pub mod dns_result_sink;
 pub mod dpi;
 pub mod flow_socket_registrar;
@@ -53,6 +54,10 @@ pub struct LandscapeMapPath {
     /// DNS Socket fd <=> Flow ID
     pub dns_flow_socks: PathBuf,
 
+    /// Settings of the LAN DNS guard
+    pub dns_guard_map: PathBuf,
+    pub dns_guard_exempt_map: PathBuf,
+
     pub nat_metric_events: PathBuf,
 
     /// DPI first-packet sample ringbuf (PoC).
@@ -89,7 +94,8 @@ impl LandscapeMapPath {
     /// paths, skeleton pin reuse and tests all share one source of truth.
     pub fn from_root(root: &Path) -> Self {
         use crate::maps::{
-            dns, firewall, flow, flow_dns, flow_wanip, frag, mac, nat, redirect_able, route,
+            dns, dns_guard, firewall, flow, flow_dns, flow_wanip, frag, mac, nat, redirect_able,
+            route,
         };
 
         let root = root.to_path_buf();
@@ -110,6 +116,8 @@ impl LandscapeMapPath {
 
             // DNS Socket fd <=> Flow ID
             dns_flow_socks: root.join(dns::DNS_FLOW_SOCKS_PIN),
+            dns_guard_map: root.join(dns_guard::DNS_GUARD_MAP_PIN),
+            dns_guard_exempt_map: root.join(dns_guard::DNS_GUARD_EXEMPT_MAP_PIN),
 
             nat_metric_events: root.join(nat::NAT_METRIC_EVENTS_PIN),
             dpi_sample_events: root.join(nat::DPI_SAMPLE_EVENTS_PIN),

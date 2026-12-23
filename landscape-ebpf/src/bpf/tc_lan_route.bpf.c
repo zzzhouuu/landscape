@@ -12,6 +12,7 @@
 #include "route/route4_context.h"
 #include "route/route6_context.h"
 #include "route/neigh_learn.h"
+#include "lan/dns_guard.h"
 
 #include "chain/tc_cb.h"
 
@@ -113,6 +114,18 @@ static __always_inline int route4_lan_ingress(struct __sk_buff *skb) {
         return TC_ACT_UNSPEC;
     }
 
+    u32 guard = dns_guard_flags();
+    if (unlikely(guard)) {
+        int action = dns_guard4(guard, &context);
+        if (action != DNS_GUARD_NONE && dns_guard_exempt(skb_data(skb), skb_data_end(skb)))
+            action = DNS_GUARD_NONE;
+        if (action == DNS_GUARD_DROP) return TC_ACT_SHOT;
+        if (action == DNS_GUARD_LOCAL) {
+            skb_set_mark(skb, LOCAL_DNS_MARK);
+            return TC_ACT_UNSPEC;
+        }
+    }
+
     ret = route4_search_cache_in_lan(skb, current_l3_offset, &context, &flow_mark);
     if (ret != TC_ACT_OK) {
         if (ret == TC_ACT_REDIRECT) route4_frag_cache_store_first(&context);
@@ -211,6 +224,18 @@ static __always_inline int route6_lan_ingress(struct __sk_buff *skb) {
 
     if (unlikely(is_broadcast_ip6(context.daddr.in6_u.u6_addr8))) {
         return TC_ACT_UNSPEC;
+    }
+
+    u32 guard = dns_guard_flags();
+    if (unlikely(guard)) {
+        int action = dns_guard6(guard, &context);
+        if (action != DNS_GUARD_NONE && dns_guard_exempt(skb_data(skb), skb_data_end(skb)))
+            action = DNS_GUARD_NONE;
+        if (action == DNS_GUARD_DROP) return TC_ACT_SHOT;
+        if (action == DNS_GUARD_LOCAL) {
+            skb_set_mark(skb, LOCAL_DNS_MARK);
+            return TC_ACT_UNSPEC;
+        }
     }
 
     ret = tc_route6_lan_search_sub(skb, &context, &flow_mark);

@@ -218,12 +218,14 @@ pub(crate) async fn build_app(
             event_handle.subscribe_applied_routes(),
             config_service.subscribe_dns_cache(),
             config_service.subscribe_doh(),
+            config_service.subscribe_dns_guard(),
             cert_service.clone(),
             metric_service.dns_metric_reporter(),
             lan_device_directory.clone(),
             lan_domain_state.clone(),
             Arc::new(ebpf_rt.dns_result_sink()),
             Arc::new(ebpf_rt.flow_socket_registrar()),
+            Arc::new(ebpf_rt.dns_guard()),
         )
         .await
     );

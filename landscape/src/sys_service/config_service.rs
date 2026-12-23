@@ -4,12 +4,12 @@ use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::init::{InitConfig, InitConfigError};
 use landscape_common::system::config::{
     AuthRuntimeConfig, CacheRuntimeConfig, ChangePasswordRequest, ConfigUpdateError,
-    ConnectMetricConfig, ConnectMetricRuntimeConfig, DnsMetricConfig, DnsMetricRuntimeConfig,
-    DohRuntimeConfig, GatewayRuntimeConfig, LanHostnameRuntimeConfig, LandscapeConfig,
-    LandscapeDnsCacheConfig, LandscapeDohConfig, LandscapeGatewayConfig,
-    LandscapeLanHostnameConfig, LandscapeMetricConfig, LandscapeSelfMonitorConfig,
-    LandscapeTimeConfig, LandscapeUiConfig, RuntimeConfig, RuntimeConfigSource,
-    SelfMonitorRuntimeConfig, TimeRuntimeConfig, config_toml_diagnostic,
+    ConnectMetricConfig, ConnectMetricRuntimeConfig, DnsGuardRuntimeConfig, DnsMetricConfig,
+    DnsMetricRuntimeConfig, DohRuntimeConfig, GatewayRuntimeConfig, LanHostnameRuntimeConfig,
+    LandscapeConfig, LandscapeDnsCacheConfig, LandscapeDnsGuardConfig, LandscapeDohConfig,
+    LandscapeGatewayConfig, LandscapeLanHostnameConfig, LandscapeMetricConfig,
+    LandscapeSelfMonitorConfig, LandscapeTimeConfig, LandscapeUiConfig, RuntimeConfig,
+    RuntimeConfigSource, SelfMonitorRuntimeConfig, TimeRuntimeConfig, config_toml_diagnostic,
 };
 use landscape_common::system::ui::dashboard::{DashboardLayout, DashboardProfile};
 use landscape_database::provider::LandscapeDBServiceProvider;
@@ -32,6 +32,7 @@ pub struct LandscapeConfigService {
     self_monitor_tx: watch::Sender<SelfMonitorRuntimeConfig>,
     dns_cache_tx: watch::Sender<CacheRuntimeConfig>,
     doh_tx: watch::Sender<DohRuntimeConfig>,
+    dns_guard_tx: watch::Sender<DnsGuardRuntimeConfig>,
     auth: Arc<ArcSwap<AuthRuntimeConfig>>,
     lan_hostname: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
     write_lock: Arc<Mutex<()>>,
@@ -47,6 +48,7 @@ impl LandscapeConfigService {
             self_monitor_tx: watch::Sender::new(config.self_monitor.clone()),
             dns_cache_tx: watch::Sender::new(config.dns_cache.clone()),
             doh_tx: watch::Sender::new(config.doh.clone()),
+            dns_guard_tx: watch::Sender::new(config.dns_guard.clone()),
             config: Arc::new(ArcSwap::from_pointee(config)),
             store,
             write_lock: Arc::new(Mutex::new(())),
@@ -356,6 +358,10 @@ impl LandscapeConfigService {
         self.doh_tx.subscribe()
     }
 
+    pub fn subscribe_dns_guard(&self) -> watch::Receiver<DnsGuardRuntimeConfig> {
+        self.dns_guard_tx.subscribe()
+    }
+
     pub fn get_lan_hostname_config_from_memory(&self) -> LandscapeLanHostnameConfig {
         self.config.load().file_config.lan_hostname.clone()
     }
@@ -390,6 +396,10 @@ impl LandscapeConfigService {
 
     pub fn get_doh_from_file(&self) -> Result<(LandscapeDohConfig, String), DbError> {
         self.read_section_from_file(&["dns", "doh"], |config| config.dns.doh)
+    }
+
+    pub fn get_dns_guard_from_file(&self) -> Result<(LandscapeDnsGuardConfig, String), DbError> {
+        self.read_section_from_file(&["dns", "guard"], |config| config.dns.guard)
     }
 
     pub fn get_lan_hostname_config_from_file(
@@ -617,6 +627,36 @@ impl LandscapeConfigService {
                 if *self.doh_tx.borrow() != runtime {
                     self.doh_tx.send_replace(runtime);
                 }
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn update_dns_guard_config(
+        &self,
+        section: LandscapeDnsGuardConfig,
+        expected_hash: String,
+    ) -> Result<(), ConfigUpdateError> {
+        let runtime = section.to_runtime()?;
+        self.update_section(
+            &["dns", "guard"],
+            &[],
+            section,
+            expected_hash,
+            |config| &config.dns.guard,
+            |section| {
+                self.config.rcu(|old| {
+                    let mut next = (**old).clone();
+                    next.dns_guard = runtime.clone();
+                    next.file_config.dns.guard = section.clone();
+                    next
+                });
+                self.dns_guard_tx.send_if_modified(|current| {
+                    let changed = *current != runtime;
+                    *current = runtime.clone();
+                    changed
+                });
             },
         )
         .await?;

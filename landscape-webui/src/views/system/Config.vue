@@ -39,7 +39,7 @@ const message = useMessage();
 
 const tabs = [
   { name: "general", sections: ["ui", "time"] },
-  { name: "dns", sections: ["dns", "doh", "lan-hostname"] },
+  { name: "dns", sections: ["dns", "dns-guard", "doh", "lan-hostname"] },
   {
     name: "monitoring",
     sections: ["connect-metric", "dns-metric", "self-monitor"],
@@ -121,6 +121,16 @@ const sectionController = createConfigSectionsController(
         {
           id: "doh",
           run: () => dnsStore.loadDoh({ silent: true }),
+        },
+      ],
+    },
+    {
+      id: "dns_guard",
+      titleKey: CONFIG_SECTION_TITLE_KEYS.dns_guard,
+      tasks: [
+        {
+          id: "dns_guard",
+          run: () => dnsStore.loadGuard({ silent: true }),
         },
       ],
     },
@@ -273,8 +283,11 @@ onBeforeUnmount(() => {
             :cache-retrying="sectionStates.dns_cache.retrying"
             :doh-load-error="sectionStates.doh.error"
             :doh-retrying="sectionStates.doh.retrying"
+            :guard-load-error="sectionStates.dns_guard.error"
+            :guard-retrying="sectionStates.dns_guard.retrying"
             @retry-cache="handleRetrySection('dns_cache')"
             @retry-doh="handleRetrySection('doh')"
+            @retry-guard="handleRetrySection('dns_guard')"
           />
           <LanHostnameConfigCard
             :load-error="sectionStates.lan_hostname.error"

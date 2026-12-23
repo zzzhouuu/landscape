@@ -6,6 +6,8 @@ import {
   updateDnsCacheConfig,
   getDohConfig,
   updateDohConfig,
+  getDnsGuardConfig,
+  updateDnsGuardConfig,
 } from "@/api/system/config";
 
 export const useDnsConfigStore = defineStore("dns_config", () => {
@@ -23,6 +25,14 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
   const doh = reactive({
     listenPort: null as number | null,
     httpEndpoint: "",
+    hash: null as string | null,
+    saving: false,
+  });
+
+  const guard = reactive({
+    redirectPlain: false,
+    blockEncrypted: false,
+    exemptDevices: [] as string[],
     hash: null as string | null,
     saving: false,
   });
@@ -89,5 +99,44 @@ export const useDnsConfigStore = defineStore("dns_config", () => {
     }
   }
 
-  return { cache, doh, loadCache, loadDoh, saveCache, saveDoh };
+  async function loadGuard(options?: LandscapeApiOptions) {
+    guard.hash = null;
+    const response = await (options
+      ? getDnsGuardConfig(options)
+      : getDnsGuardConfig());
+    guard.redirectPlain = response.guard.redirect_plain ?? false;
+    guard.blockEncrypted = response.guard.block_encrypted ?? false;
+    guard.exemptDevices = response.guard.exempt_devices ?? [];
+    guard.hash = response.hash;
+  }
+
+  async function saveGuard() {
+    if (guard.hash === null || guard.saving) return;
+    guard.saving = true;
+    try {
+      await updateDnsGuardConfig({
+        new_guard: {
+          redirect_plain: guard.redirectPlain,
+          block_encrypted: guard.blockEncrypted,
+          exempt_devices: guard.exemptDevices,
+        },
+        expected_hash: guard.hash,
+      });
+      await loadGuard();
+    } finally {
+      guard.saving = false;
+    }
+  }
+
+  return {
+    cache,
+    doh,
+    guard,
+    loadCache,
+    loadDoh,
+    loadGuard,
+    saveCache,
+    saveDoh,
+    saveGuard,
+  };
 });

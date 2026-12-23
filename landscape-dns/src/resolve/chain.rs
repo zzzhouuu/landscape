@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::{future::Future, time::Duration};
 
 use hickory_proto::{
@@ -61,11 +62,18 @@ pub(crate) enum Resolution<'a> {
 pub(crate) struct ResolveChain<'a> {
     runtime: &'a RuntimeSnapshot,
     local_resolver: &'a LocalResolver,
+    client: Option<IpAddr>,
 }
 
 impl<'a> ResolveChain<'a> {
     pub fn new(runtime: &'a RuntimeSnapshot, local_resolver: &'a LocalResolver) -> Self {
-        Self { runtime, local_resolver }
+        Self { runtime, local_resolver, client: None }
+    }
+
+    /// Resolve on behalf of this client address.
+    pub fn for_client(mut self, client: Option<IpAddr>) -> Self {
+        self.client = client;
+        self
     }
 
     // ---- stages ----
@@ -83,6 +91,11 @@ impl<'a> ResolveChain<'a> {
     }
 
     fn stage_local(&self, domain: &ParsedDomain, query_type: RecordType) -> Option<LocalAnswer> {
+        if self.local_resolver.blocks_encrypted_dns(domain, self.client)
+            && !self.runtime.redirect_engine.is_allowed(domain)
+        {
+            return Some(LocalAnswer::Empty { outcome: DnsOutcome::Block });
+        }
         self.local_resolver.resolve_local(domain, query_type)
     }
 

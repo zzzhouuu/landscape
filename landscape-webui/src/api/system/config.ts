@@ -42,6 +42,8 @@ export {
   updateDnsCacheConfig,
   getDohConfig,
   updateDohConfig,
+  getDnsGuardConfig,
+  updateDnsGuardConfig,
 } from "@landscape-router/types/api/system-config/system-config";
 
 export async function get_init_config(): Promise<void> {

@@ -3,8 +3,8 @@ use axum::extract::State;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::api_response::LandscapeApiResp as CommonApiResp;
 use landscape_common::system::config::{
-    GetDnsCacheConfigResponse, GetDohConfigResponse, UpdateDnsCacheConfigRequest,
-    UpdateDohConfigRequest,
+    GetDnsCacheConfigResponse, GetDnsGuardConfigResponse, GetDohConfigResponse,
+    UpdateDnsCacheConfigRequest, UpdateDnsGuardConfigRequest, UpdateDohConfigRequest,
 };
 
 use crate::api::{JsonBody, LandscapeApiResp};
@@ -67,5 +67,35 @@ pub async fn update_doh_config(
     JsonBody(request): JsonBody<UpdateDohConfigRequest>,
 ) -> LandscapeApiResult<()> {
     editor.apply(SystemConfigChange::Doh(request)).await?;
+    LandscapeApiResp::success(())
+}
+
+#[utoipa::path(
+    get,
+    path = "/config/edit/dns/guard",
+    tag = "System Config",
+    operation_id = "get_dns_guard_config",
+    responses((status = 200, description = "Success", body = CommonApiResp<GetDnsGuardConfigResponse>))
+)]
+pub async fn get_dns_guard_config(
+    State(config): State<LandscapeConfigService>,
+) -> LandscapeApiResult<GetDnsGuardConfigResponse> {
+    let (guard, hash) = config.get_dns_guard_from_file()?;
+    LandscapeApiResp::success(GetDnsGuardConfigResponse { guard, hash })
+}
+
+#[utoipa::path(
+    post,
+    path = "/config/edit/dns/guard",
+    tag = "System Config",
+    operation_id = "update_dns_guard_config",
+    request_body = UpdateDnsGuardConfigRequest,
+    responses((status = 200, description = "Success"))
+)]
+pub async fn update_dns_guard_config(
+    State(editor): State<SystemConfigEditor>,
+    JsonBody(request): JsonBody<UpdateDnsGuardConfigRequest>,
+) -> LandscapeApiResult<()> {
+    editor.apply(SystemConfigChange::DnsGuard(request)).await?;
     LandscapeApiResp::success(())
 }

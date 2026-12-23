@@ -234,7 +234,7 @@ pub(crate) fn plan_policy_reconcile(
     plan
 }
 
-fn is_netlink_missing(err: &rtnetlink::Error) -> bool {
+pub(crate) fn is_netlink_missing(err: &rtnetlink::Error) -> bool {
     matches!(
         err,
         rtnetlink::Error::NetlinkError(msg)
@@ -242,7 +242,7 @@ fn is_netlink_missing(err: &rtnetlink::Error) -> bool {
     )
 }
 
-fn is_netlink_exists(err: &rtnetlink::Error) -> bool {
+pub(crate) fn is_netlink_exists(err: &rtnetlink::Error) -> bool {
     matches!(err, rtnetlink::Error::NetlinkError(msg) if msg.raw_code() == NETLINK_EEXIST)
 }
 

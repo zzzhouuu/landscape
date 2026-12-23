@@ -12,7 +12,9 @@ use landscape_common::domain::dns::{
 };
 use landscape_common::domain::flow::{DnsResultSink, FlowSocketRegistrar};
 use landscape_common::system::config::LanHostnameRuntimeConfig;
-use landscape_common::system::config::{CacheRuntimeConfig, DohRuntimeConfig};
+use landscape_common::system::config::{
+    CacheRuntimeConfig, DnsGuardRuntimeConfig, DohRuntimeConfig,
+};
 use landscape_common::system::metric::dns::DnsMetricReporter;
 use landscape_core::lan_device::LanDeviceDirectory;
 use tokio::sync::Mutex;
@@ -350,6 +352,14 @@ impl LandscapeDnsServer {
                 runtime.handler.renew_runtime_config(rebuild_cache).await;
             }
         }
+    }
+
+    pub fn set_guard(&self, config: DnsGuardRuntimeConfig) {
+        self.local_resolver.set_guard(config);
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.current_run().is_some_and(|run| !run.token.is_cancelled())
     }
 
     pub fn cache_config(&self) -> CacheRuntimeConfig {

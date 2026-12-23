@@ -31,6 +31,8 @@ macro_rules! reuse_lan_maps {
         reuse!(flow4_ip_map);
         reuse!(flow6_ip_map);
         reuse!(flow_l4_rule_map);
+        reuse!(dns_guard_map);
+        reuse!(dns_guard_exempt_map);
         reuse!(ip4_vmac);
         reuse!(ip6_vmac);
         reuse!(xdp_redirect_able);

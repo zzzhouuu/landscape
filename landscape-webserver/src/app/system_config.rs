@@ -2,9 +2,9 @@ use axum::extract::FromRef;
 use landscape::sys_service::config_service::LandscapeConfigService;
 use landscape_common::system::config::{
     ChangePasswordRequest, ConfigUpdateError, UpdateConnectMetricConfigRequest,
-    UpdateDnsCacheConfigRequest, UpdateDnsMetricConfigRequest, UpdateDohConfigRequest,
-    UpdateGatewayConfigRequest, UpdateLanHostnameConfigRequest, UpdateSelfMonitorConfigRequest,
-    UpdateTimeConfigRequest, UpdateUiConfigRequest,
+    UpdateDnsCacheConfigRequest, UpdateDnsGuardConfigRequest, UpdateDnsMetricConfigRequest,
+    UpdateDohConfigRequest, UpdateGatewayConfigRequest, UpdateLanHostnameConfigRequest,
+    UpdateSelfMonitorConfigRequest, UpdateTimeConfigRequest, UpdateUiConfigRequest,
 };
 use landscape_core::time::SyncTimeService;
 
@@ -15,6 +15,7 @@ pub(crate) enum SystemConfigChange {
     LanHostname(UpdateLanHostnameConfigRequest),
     DnsCache(UpdateDnsCacheConfigRequest),
     Doh(UpdateDohConfigRequest),
+    DnsGuard(UpdateDnsGuardConfigRequest),
     ConnectMetric(UpdateConnectMetricConfigRequest),
     DnsMetric(UpdateDnsMetricConfigRequest),
     SelfMonitor(UpdateSelfMonitorConfigRequest),
@@ -65,6 +66,9 @@ impl SystemConfigEditor {
                 self.config.update_dns_cache_config(req.new_cache, req.expected_hash).await
             }
             Doh(req) => self.config.update_doh_config(req.new_doh, req.expected_hash).await,
+            DnsGuard(req) => {
+                self.config.update_dns_guard_config(req.new_guard, req.expected_hash).await
+            }
             ConnectMetric(req) => {
                 self.config.update_connect_metric_config(req.config, req.expected_hash).await
             }

@@ -706,3 +706,25 @@ fn is_blocked_tld_matches_special_use_tlds() {
     assert!(is_blocked_tld("onion"));
     assert!(!is_blocked_tld("com"));
 }
+
+#[tokio::test]
+async fn exempt_devices_may_look_up_encrypted_dns_services() {
+    let mac = [2, 0, 0, 0, 0, 0x35];
+    let ipv4 = Ipv4Addr::new(192, 168, 1, 53);
+    let ipv6 = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x53);
+    let dir = directory(vec![seed(mac, None, Some(ipv4))]);
+    dir.apply_ipv6_event_for_test(v6_allocated(mac, vec![(ipv6, false)]));
+    let resolver = make_resolver(dir, hostname_config(true, "lan"));
+    resolver.set_guard(DnsGuardRuntimeConfig {
+        block_encrypted: true,
+        exempt_devices: vec![MacAddr::from(mac)],
+        ..Default::default()
+    });
+
+    let blocked = |client| resolver.blocks_encrypted_dns(&pd("dns.google"), client);
+    assert!(!blocked(Some(ipv4.into())));
+    assert!(!blocked(Some(ipv4.to_ipv6_mapped().into())));
+    assert!(!blocked(Some(ipv6.into())));
+    assert!(blocked(Some(Ipv4Addr::new(192, 168, 1, 54).into())));
+    assert!(blocked(None));
+}

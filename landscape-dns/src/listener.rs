@@ -41,8 +41,21 @@ mod transport;
 pub use transport::DohSettings;
 pub(crate) use transport::{DohReadiness, FlowListeners};
 
+/// Lets a socket answer redirected queries from the address the client asked.
+/// Needs CAP_NET_ADMIN. Queries sent to this host work without it.
+fn allow_foreign_source(socket: &Socket) {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = socket.set_ip_transparent_v6(true) {
+        tracing::warn!(%error, "DNS socket cannot answer redirected queries");
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = socket;
+}
+
 pub async fn create_udp_socket(address: SocketAddr) -> std::io::Result<(UdpSocket, i32)> {
     let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    allow_foreign_source(&socket);
+    nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::Ipv6RecvPacketInfo, &true)?;
     socket.set_reuse_port(true)?;
     socket.set_nonblocking(true)?;
     socket.bind(&address.into())?;
@@ -57,6 +70,7 @@ pub(crate) fn create_tcp_listener(
     address: SocketAddr,
 ) -> std::io::Result<(tokio::net::TcpListener, i32)> {
     let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+    allow_foreign_source(&socket);
     socket.set_reuse_port(true)?;
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;

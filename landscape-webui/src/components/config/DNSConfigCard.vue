@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { useDnsConfigStore } from "@/stores/system/dns_config";
-import { ref } from "vue";
+import { useEnrolledDeviceStore } from "@/stores/network/enrolled_device";
+import { is_mac } from "@/lib/common";
+import { formatMacAddress } from "@/lib/util";
+import { computed, ref } from "vue";
 import type { FormInst, FormRules } from "naive-ui";
 import { useMessage } from "naive-ui";
 import { useI18n } from "vue-i18n";
@@ -11,14 +14,18 @@ defineProps<{
   cacheRetrying?: boolean;
   dohLoadError?: unknown;
   dohRetrying?: boolean;
+  guardLoadError?: unknown;
+  guardRetrying?: boolean;
 }>();
 
 const emit = defineEmits<{
   retryCache: [];
   retryDoh: [];
+  retryGuard: [];
 }>();
 
 const dnsStore = useDnsConfigStore();
+const enrolledDeviceStore = useEnrolledDeviceStore();
 const message = useMessage();
 const { t } = useI18n();
 
@@ -30,6 +37,19 @@ const rules: FormRules = {
     trigger: ["blur", "change"],
   },
 };
+
+const deviceOptions = computed(() =>
+  enrolledDeviceStore.bindings.map((d) => ({
+    label: `${d.name} (${d.mac})`,
+    value: d.mac.toLowerCase(),
+  })),
+);
+
+function setExemptDevices(values: string[]) {
+  const macs = values.map((v) => formatMacAddress(v.trim()).toLowerCase());
+  if (!macs.every(is_mac)) message.error(t("device.mac_invalid"));
+  dnsStore.guard.exemptDevices = [...new Set(macs.filter(is_mac))];
+}
 
 async function saveDoh() {
   try {
@@ -161,6 +181,62 @@ async function saveBlock(save: () => Promise<void>) {
         </n-form-item>
       </n-form>
       <n-text depth="3">{{ t("config.dns_transports") }}</n-text>
+    </n-card>
+    <n-card :title="t('config.guard_title')" segmented id="dns-guard-config">
+      <template #header-extra>
+        <n-button
+          type="primary"
+          :disabled="
+            dnsStore.guard.hash === null ||
+            dnsStore.guard.saving ||
+            guardRetrying
+          "
+          :loading="dnsStore.guard.saving"
+          @click="saveBlock(dnsStore.saveGuard)"
+        >
+          {{ t("config.save_guard") }}
+        </n-button>
+      </template>
+      <ConfigSectionErrorAlert
+        :error="guardLoadError"
+        :retrying="guardRetrying"
+        @retry="emit('retryGuard')"
+      />
+      <n-form
+        :model="dnsStore.guard"
+        :disabled="
+          dnsStore.guard.hash === null || dnsStore.guard.saving || guardRetrying
+        "
+        label-placement="left"
+        label-width="120"
+      >
+        <n-form-item :label="t('config.guard_redirect_plain')">
+          <n-switch v-model:value="dnsStore.guard.redirectPlain" />
+          <template #feedback>
+            {{ t("config.guard_redirect_plain_desc") }}
+          </template>
+        </n-form-item>
+        <n-form-item :label="t('config.guard_block_encrypted')">
+          <n-switch v-model:value="dnsStore.guard.blockEncrypted" />
+          <template #feedback>
+            {{ t("config.guard_block_encrypted_desc") }}
+          </template>
+        </n-form-item>
+        <n-form-item :label="t('config.guard_exempt_devices')">
+          <n-select
+            :value="dnsStore.guard.exemptDevices"
+            :options="deviceOptions"
+            :placeholder="t('config.guard_exempt_devices_placeholder')"
+            multiple
+            filterable
+            tag
+            @update:value="setExemptDevices"
+          />
+          <template #feedback>
+            {{ t("config.guard_exempt_devices_desc") }}
+          </template>
+        </n-form-item>
+      </n-form>
     </n-card>
     <n-card :title="t('config.doh_title')" segmented id="doh-config">
       <template #header-extra>

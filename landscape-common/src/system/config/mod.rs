@@ -8,9 +8,10 @@ pub use runtime::RuntimeConfigSource;
 
 pub use crate::system::auth::{AuthRuntimeConfig, ChangePasswordRequest, LandscapeAuthConfig};
 pub use crate::system::dns::{
-    CacheRuntimeConfig, DohRuntimeConfig, GetDnsCacheConfigResponse, GetDohConfigResponse,
-    LandscapeDnsCacheConfig, LandscapeDnsConfig, LandscapeDohConfig, UpdateDnsCacheConfigRequest,
-    UpdateDohConfigRequest,
+    CacheRuntimeConfig, DnsGuardRuntimeConfig, DohRuntimeConfig, GetDnsCacheConfigResponse,
+    GetDnsGuardConfigResponse, GetDohConfigResponse, LandscapeDnsCacheConfig, LandscapeDnsConfig,
+    LandscapeDnsGuardConfig, LandscapeDohConfig, UpdateDnsCacheConfigRequest,
+    UpdateDnsGuardConfigRequest, UpdateDohConfigRequest,
 };
 pub use crate::system::gateway::{
     GatewayRuntimeConfig, GetGatewayConfigResponse, LandscapeGatewayConfig,
@@ -110,6 +111,7 @@ pub struct RuntimeConfig {
     pub self_monitor: SelfMonitorRuntimeConfig,
     pub dns_cache: CacheRuntimeConfig,
     pub doh: DohRuntimeConfig,
+    pub dns_guard: DnsGuardRuntimeConfig,
     pub lan_hostname: LanHostnameRuntimeConfig,
     pub ui: LandscapeUiConfig,
     pub time: TimeRuntimeConfig,

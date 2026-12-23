@@ -3,8 +3,10 @@ pub mod config;
 pub mod runtime;
 
 pub use api::{
-    GetDnsCacheConfigResponse, GetDohConfigResponse, UpdateDnsCacheConfigRequest,
-    UpdateDohConfigRequest,
+    GetDnsCacheConfigResponse, GetDnsGuardConfigResponse, GetDohConfigResponse,
+    UpdateDnsCacheConfigRequest, UpdateDnsGuardConfigRequest, UpdateDohConfigRequest,
 };
-pub use config::{LandscapeDnsCacheConfig, LandscapeDnsConfig, LandscapeDohConfig};
-pub use runtime::{CacheRuntimeConfig, DohRuntimeConfig};
+pub use config::{
+    LandscapeDnsCacheConfig, LandscapeDnsConfig, LandscapeDnsGuardConfig, LandscapeDohConfig,
+};
+pub use runtime::{CacheRuntimeConfig, DnsGuardRuntimeConfig, DohRuntimeConfig};

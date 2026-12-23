@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use super::config::{LandscapeDnsCacheConfig, LandscapeDohConfig};
+use crate::net::MacAddr;
+
+use super::config::{LandscapeDnsCacheConfig, LandscapeDnsGuardConfig, LandscapeDohConfig};
 use crate::domain::dns::error::DnsConfigError;
 use crate::system::config::{RuntimeConfigSource, runtime::repair_on_error};
 
@@ -35,6 +37,30 @@ impl Default for CacheRuntimeConfig {
 pub struct DohRuntimeConfig {
     pub listen_port: u16,
     pub http_endpoint: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DnsGuardRuntimeConfig {
+    pub redirect_plain: bool,
+    pub block_encrypted: bool,
+    pub exempt_devices: Vec<MacAddr>,
+}
+
+impl RuntimeConfigSource for LandscapeDnsGuardConfig {
+    type Runtime = DnsGuardRuntimeConfig;
+    type Error = DnsConfigError;
+
+    fn validate(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn build_runtime(&self) -> DnsGuardRuntimeConfig {
+        DnsGuardRuntimeConfig {
+            redirect_plain: self.redirect_plain.unwrap_or(false),
+            block_encrypted: self.block_encrypted.unwrap_or(false),
+            exempt_devices: self.exempt_devices.clone(),
+        }
+    }
 }
 
 impl RuntimeConfigSource for LandscapeDnsCacheConfig {

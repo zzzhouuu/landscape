@@ -28,6 +28,7 @@
 #include "neigh/neigh_ip4.h"
 #include "neigh/neigh_ip6.h"
 #include "route/neigh_learn.h"
+#include "lan/dns_guard.h"
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -686,6 +687,16 @@ int xdp_route4_lan_ingress(struct xdp_md *ctx) {
     if (ret) return ret;
     if (unlikely(is_broadcast_ip4(context.daddr))) return XDP_PASS;
 
+    u32 guard = dns_guard_flags();
+    if (unlikely(guard)) {
+        int action = dns_guard4(guard, &context);
+        if (action != DNS_GUARD_NONE && dns_guard_exempt(ctx_data(ctx), ctx_data_end(ctx)))
+            action = DNS_GUARD_NONE;
+        if (action == DNS_GUARD_DROP) return XDP_DROP;
+        // TC marks the packet for local delivery.
+        if (action == DNS_GUARD_LOCAL) return XDP_PASS;
+    }
+
     ret = xdp_route4_search_cache_sub(ctx, &context, &chain_id, &store_frag);
     if (store_frag) route4_frag_cache_store_first(&context);
     if (ret == XDP_DO_TAILCALL) return enter_wan(ctx, chain_id, in.tagged);
@@ -725,6 +736,16 @@ int xdp_route6_lan_ingress(struct xdp_md *ctx) {
     int ret = xdp_read_ipv6_outbound(ctx, &context, in.tagged);
     if (ret) return ret;
     if (unlikely(is_broadcast_ip6(context.daddr.in6_u.u6_addr8))) return XDP_PASS;
+
+    u32 guard = dns_guard_flags();
+    if (unlikely(guard)) {
+        int action = dns_guard6(guard, &context);
+        if (action != DNS_GUARD_NONE && dns_guard_exempt(ctx_data(ctx), ctx_data_end(ctx)))
+            action = DNS_GUARD_NONE;
+        if (action == DNS_GUARD_DROP) return XDP_DROP;
+        // TC marks the packet for local delivery.
+        if (action == DNS_GUARD_LOCAL) return XDP_PASS;
+    }
 
     ret = xdp_route6_search_cache_sub(ctx, &context, &chain_id, &store_frag);
     if (store_frag) route6_frag_cache_store_first_xdp(ctx, &context, in.tagged);

@@ -1,7 +1,17 @@
+use std::io::{self, IoSlice, IoSliceMut};
+use std::net::SocketAddr;
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use nix::{
+    cmsg_space,
+    sys::socket::{
+        ControlMessage, ControlMessageOwned, MsgFlags, SockaddrStorage, recvmsg, sendmsg,
+    },
+};
+use tokio::io::Interest;
 use tokio::net::UdpSocket;
 use tokio::sync::Semaphore;
 use tokio::time::MissedTickBehavior;
@@ -20,6 +30,54 @@ use crate::server::handler::DnsRequestHandler;
 const MAX_UPSTREAM_QUERIES: usize = 256;
 const DROP_REPORT_INTERVAL: Duration = Duration::from_secs(10);
 const READ_BUFFER_SIZE: usize = RESPONSE_PAYLOAD_SIZE as usize;
+
+/// The address a client sent its query to, used as the source of the reply.
+type LocalAddr = Option<libc::in6_pktinfo>;
+
+fn recv_query(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr, LocalAddr)> {
+    let mut control = cmsg_space!(libc::in6_pktinfo);
+    let mut iov = [IoSliceMut::new(buffer)];
+    let received = recvmsg::<SockaddrStorage>(
+        socket.as_raw_fd(),
+        &mut iov,
+        Some(&mut control),
+        MsgFlags::empty(),
+    )?;
+    let local = received.cmsgs()?.find_map(|message| match message {
+        ControlMessageOwned::Ipv6PacketInfo(info) => Some(info),
+        _ => None,
+    });
+    let address = received.address.as_ref();
+    let src = address
+        .and_then(|address| address.as_sockaddr_in6().map(|v6| SocketAddr::V6((*v6).into())))
+        .or_else(|| address?.as_sockaddr_in().map(|v4| SocketAddr::V4((*v4).into())))
+        .ok_or_else(|| io::Error::other("missing source address"))?;
+    Ok((received.bytes, src, local))
+}
+
+async fn send_reply(
+    socket: &UdpSocket,
+    bytes: &[u8],
+    dst: SocketAddr,
+    local: LocalAddr,
+) -> io::Result<()> {
+    let Some(mut local) = local else {
+        return socket.send_to(bytes, dst).await.map(drop);
+    };
+    // Routing picks the interface, except for link-local addresses.
+    if !std::net::Ipv6Addr::from(local.ipi6_addr.s6_addr).is_unicast_link_local() {
+        local.ipi6_ifindex = 0;
+    }
+    let dst = SockaddrStorage::from(dst);
+    socket
+        .async_io(Interest::WRITABLE, || {
+            let iov = [IoSlice::new(bytes)];
+            let control = [ControlMessage::Ipv6PacketInfo(&local)];
+            sendmsg(socket.as_raw_fd(), &iov, &control, MsgFlags::empty(), Some(&dst))?;
+            Ok(())
+        })
+        .await
+}
 
 pub(crate) fn spawn_udp_listener(
     flow_id: u32,
@@ -49,8 +107,8 @@ async fn serve(
     let mut buffer = vec![0u8; READ_BUFFER_SIZE];
 
     loop {
-        let (len, src) = tokio::select! {
-            result = socket.recv_from(&mut buffer) => match result {
+        let (len, src, local) = tokio::select! {
+            result = socket.async_io(Interest::READABLE, || recv_query(&socket, &mut buffer)) => match result {
                 Ok(received) => received,
                 Err(e) => {
                     tracing::debug!("[flow: {flow_id}]: udp recv error: {e}");
@@ -85,7 +143,7 @@ async fn serve(
                         return;
                     };
                     let bytes = wire::encode_response(&response, request.edns_max_size);
-                    if let Err(e) = socket.send_to(&bytes, request.src).await {
+                    if let Err(e) = send_reply(&socket, &bytes, request.src, local).await {
                         tracing::debug!(
                             "[flow: {flow_id}]: udp response to {} failed: {e}",
                             request.src
@@ -95,7 +153,7 @@ async fn serve(
             }
             wire::DecodeOutcome::Reply { message, max_size } => {
                 let bytes = wire::encode_response(&message, max_size);
-                if let Err(e) = socket.send_to(&bytes, src).await {
+                if let Err(e) = send_reply(&socket, &bytes, src, local).await {
                     tracing::debug!("[flow: {flow_id}]: udp reply to {src} failed: {e}");
                 }
             }
@@ -169,6 +227,35 @@ mod tests {
             &response.answers[0].data,
             RData::A(A(ip)) if *ip == Ipv4Addr::new(192, 0, 2, 1)
         ));
+
+        token.cancel();
+        tracker.close();
+        tokio::time::timeout(Duration::from_secs(5), tracker.wait()).await.unwrap();
+    }
+
+    /// A connected client drops a reply that comes from another address.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn replies_from_the_address_that_was_asked() {
+        let (socket, _) =
+            crate::listener::create_udp_socket("[::]:0".parse().unwrap()).await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let token = CancellationToken::new();
+        let tracker = TaskTracker::new();
+        let handler = redirect_test_handler("www.example.com.", TEST_ADDR, 60);
+        spawn_udp_listener(1, socket, handler, token.clone(), tracker.clone());
+
+        for (bind, server) in [("127.0.0.1:0", "127.0.0.9"), ("[::1]:0", "::1")] {
+            let client = UdpSocket::bind(bind).await.unwrap();
+            client.connect((server, port)).await.unwrap();
+            client.send(&query_bytes(7)).await.unwrap();
+            let mut buffer = vec![0u8; 512];
+            let len = tokio::time::timeout(Duration::from_secs(5), client.recv(&mut buffer))
+                .await
+                .expect("reply from the address that was asked")
+                .unwrap();
+            assert_eq!(Message::from_vec(&buffer[..len]).unwrap().answers.len(), 1);
+        }
 
         token.cancel();
         tracker.close();

@@ -1,4 +1,4 @@
-use std::{convert::Infallible, sync::Arc, time::Instant};
+use std::{convert::Infallible, net::IpAddr, sync::Arc, time::Instant};
 
 use arc_swap::ArcSwap;
 use hickory_proto::{
@@ -152,9 +152,14 @@ impl DnsRequestHandler {
     }
 
     /// The full resolution chain for live queries.
-    async fn resolve_query(&self, domain: &ParsedDomain, query_type: RecordType) -> DnsQueryAnswer {
+    async fn resolve_query(
+        &self,
+        domain: &ParsedDomain,
+        query_type: RecordType,
+        client: Option<IpAddr>,
+    ) -> DnsQueryAnswer {
         let Ok(answer) =
-            self.resolve_query_with(domain, query_type, || Ok::<_, Infallible>(())).await;
+            self.resolve_query_with(domain, query_type, client, || Ok::<_, Infallible>(())).await;
         answer
     }
 
@@ -164,10 +169,11 @@ impl DnsRequestHandler {
         &self,
         domain: &ParsedDomain,
         query_type: RecordType,
+        client: Option<IpAddr>,
         acquire: impl FnOnce() -> Result<T, E>,
     ) -> Result<DnsQueryAnswer, E> {
         let runtime = self.snapshot.load_full();
-        let chain = self.chain(&runtime);
+        let chain = self.chain(&runtime).for_client(client);
         match chain.resolve(domain, query_type).await {
             Resolution::Answered(answer) => {
                 if answer.stale {
@@ -203,7 +209,7 @@ impl DnsRequestHandler {
 
     pub async fn handle(&self, req: &DnsRequest) -> Message {
         let start_time = Instant::now();
-        let answer = self.resolve_query(&req.domain, req.query_type).await;
+        let answer = self.resolve_query(&req.domain, req.query_type, Some(req.src.ip())).await;
         self.respond(req, start_time, answer)
     }
 
@@ -216,7 +222,9 @@ impl DnsRequestHandler {
     ) -> Option<Message> {
         let start_time = Instant::now();
         let answer = self
-            .resolve_query_with(&req.domain, req.query_type, || upstream_slots.try_acquire())
+            .resolve_query_with(&req.domain, req.query_type, Some(req.src.ip()), || {
+                upstream_slots.try_acquire()
+            })
             .await
             .ok()?;
         Some(self.respond(req, start_time, answer))

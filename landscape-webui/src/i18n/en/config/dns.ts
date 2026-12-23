@@ -21,6 +21,19 @@ export default {
   cache_persist_desc:
     "Save the cache on a clean stop or restart and restore it on start. Not saved on power loss",
 
+  guard_title: "DNS Bypass Protection",
+  save_guard: "Save Bypass Protection",
+  guard_redirect_plain: "Take Over Port 53",
+  guard_redirect_plain_desc:
+    "Answer queries that LAN devices send to public DNS servers",
+  guard_block_encrypted: "Block Encrypted DNS",
+  guard_block_encrypted_desc:
+    "Block common DoH services, DoT/DoQ (port 853) and iCloud Private Relay. Allow rules in DNS redirects override the hostname blocking",
+  guard_exempt_devices: "Exempt Devices",
+  guard_exempt_devices_placeholder: "Select a device or enter a MAC address",
+  guard_exempt_devices_desc:
+    "Add DNS servers you host on the LAN. Otherwise their upstream queries are taken over or blocked",
+
   doh_title: "DNS over HTTPS (DoH)",
   save_doh: "Save DoH Settings",
   doh_listen_port: "DoH Listen Port",

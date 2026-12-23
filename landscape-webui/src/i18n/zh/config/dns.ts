@@ -17,6 +17,18 @@ export default {
   cache_persist: "缓存存盘",
   cache_persist_desc: "正常停止或重启时保存缓存，启动后恢复；异常断电不会保存",
 
+  guard_title: "DNS 防绕过",
+  save_guard: "保存防绕过配置",
+  guard_redirect_plain: "接管 53 端口",
+  guard_redirect_plain_desc: "局域网设备发往公网 DNS 的查询改由本机应答",
+  guard_block_encrypted: "拦截加密 DNS",
+  guard_block_encrypted_desc:
+    "拦截常见的 DoH 服务、DoT/DoQ（853 端口）和 iCloud 专用代理。DNS 重定向中的放行规则优先于域名拦截",
+  guard_exempt_devices: "放行设备",
+  guard_exempt_devices_placeholder: "选择设备或输入 MAC 地址",
+  guard_exempt_devices_desc:
+    "内网自建的 DNS 服务器请加到这里，否则它的上游查询会被接管或拦截",
+
   doh_title: "DNS over HTTPS（DoH）",
   save_doh: "保存 DoH 配置",
   doh_listen_port: "DoH 监听端口",

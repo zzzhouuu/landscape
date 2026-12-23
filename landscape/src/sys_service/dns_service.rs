@@ -9,10 +9,11 @@ use landscape_common::{
     LANDSCAPE_DNS_CACHE_FILE,
     cli::web::LAND_HOME_PATH,
     domain::dns::error::{DnsConfigError, DnsError, DnsServiceError},
+    domain::dns::guard::DnsGuardDataplane,
     domain::dns::{DnsServiceStatus, FlowDnsStatus},
     domain::flow::{DnsResultSink, FlowSocketRegistrar},
     event::dns::DnsEvent,
-    system::config::{CacheRuntimeConfig, DohRuntimeConfig},
+    system::config::{CacheRuntimeConfig, DnsGuardRuntimeConfig, DohRuntimeConfig},
     system::metric::dns::DnsMetricReporter,
 };
 use landscape_core::lan_device::LanDeviceDirectory;
@@ -72,6 +73,8 @@ impl LocalDnsAnswerProvider for RouteLocalAnswerProvider {
 pub struct LandscapeDnsService {
     coordinator: Arc<DnsCoordinator>,
     lifecycle: Arc<Mutex<()>>,
+    guard_config: watch::Receiver<DnsGuardRuntimeConfig>,
+    guard: Arc<dyn DnsGuardDataplane>,
 }
 
 impl LandscapeDnsService {
@@ -86,12 +89,14 @@ impl LandscapeDnsService {
         mut routes: AppliedRoutesReader,
         mut cache_config: watch::Receiver<CacheRuntimeConfig>,
         doh_config: watch::Receiver<DohRuntimeConfig>,
+        guard_config: watch::Receiver<DnsGuardRuntimeConfig>,
         cert_service: CertService,
         metric_reporter: DnsMetricReporter,
         lan_device_directory: Arc<LanDeviceDirectory>,
         lan_hostname_config: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
         dns_result_sink: Arc<dyn DnsResultSink>,
         flow_socket_registrar: Arc<dyn FlowSocketRegistrar>,
+        guard: Arc<dyn DnsGuardDataplane>,
     ) -> Self {
         let cache_runtime = cache_config.borrow_and_update().clone();
         if prepare_system_dns() {
@@ -154,7 +159,38 @@ impl LandscapeDnsService {
                 }
             },
         );
-        Self { coordinator, lifecycle: Default::default() }
+        let service = Self {
+            coordinator,
+            lifecycle: Default::default(),
+            guard_config,
+            guard,
+        };
+        let observer = service.clone();
+        landscape_common::concurrency::spawn_task(
+            landscape_common::concurrency::task_label::task::DNS_SERVICE_OBSERVER,
+            async move {
+                let mut config = observer.guard_config.clone();
+                loop {
+                    config.borrow_and_update();
+                    let lifecycle = observer.lifecycle.lock().await;
+                    if observer.coordinator.server().is_running() {
+                        observer.apply_guard().await;
+                    }
+                    drop(lifecycle);
+                    if config.changed().await.is_err() {
+                        break;
+                    }
+                }
+            },
+        );
+        service
+    }
+
+    /// The caller holds `lifecycle`.
+    async fn apply_guard(&self) {
+        let config = self.guard_config.borrow().clone();
+        self.coordinator.server().set_guard(config.clone());
+        self.guard.apply(config).await;
     }
 
     pub async fn get_status(&self) -> DnsServiceStatus {
@@ -194,6 +230,7 @@ impl LandscapeDnsService {
                 tracing::error!(%error, "DNS service refresh failed on start");
             }
         }
+        self.apply_guard().await;
 
         if prepare_system_dns() {
             tracing::info!("system DNS redirected to local DNS service");
@@ -208,6 +245,8 @@ impl LandscapeDnsService {
     pub async fn stop(&self) -> Result<(), DnsServiceError> {
         let _guard = self.lifecycle.lock().await;
         tracing::info!("stopping DNS service");
+        // Devices with a fixed DNS server go back to it.
+        self.guard.apply(DnsGuardRuntimeConfig::default()).await;
         landscape_dns::restore_resolver_conf();
         tokio::time::timeout(
             std::time::Duration::from_secs(5),

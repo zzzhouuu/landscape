@@ -93,6 +93,10 @@ pub fn get_sys_config_paths() -> OpenApiRouter<LandscapeApp> {
             super::dns_config::update_dns_cache_config
         ))
         .routes(routes!(super::dns_config::get_doh_config, super::dns_config::update_doh_config))
+        .routes(routes!(
+            super::dns_config::get_dns_guard_config,
+            super::dns_config::update_dns_guard_config
+        ))
         .routes(routes!(super::lan_hostname_config::get_lan_hostname_config_fast))
         .routes(routes!(
             super::lan_hostname_config::get_lan_hostname_config,

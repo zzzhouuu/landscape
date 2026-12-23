@@ -25,6 +25,9 @@ const TRACE_MARK_MASK: u32 = 0x00FF_0000;
 const MARK_TYPE_SKIP_ROUTE_AND_STAGE: u32 = 1;
 const MARK_TYPE_SKIP_ROUTE: u32 = 2;
 const MARK_TYPE_SKIP_ALL: u32 = 3;
+/// Set by the LAN datapath on DNS queries this host answers for a public
+/// server. A policy route delivers them locally.
+pub const LOCAL_DNS_MARK: u32 = 4 << 24;
 
 /// The full socket mark (the `skb->mark` / `SO_MARK` field).
 ///

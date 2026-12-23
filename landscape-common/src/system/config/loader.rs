@@ -131,6 +131,7 @@ impl RuntimeConfig {
         let self_monitor = config.self_monitor.build_runtime();
         let dns_cache = config.dns.cache.build_runtime();
         let doh = config.dns.doh.build_runtime();
+        let dns_guard = config.dns.guard.build_runtime();
         let lan_hostname = config.lan_hostname.build_runtime();
         let time = config.time.build_runtime();
 
@@ -148,6 +149,7 @@ impl RuntimeConfig {
             self_monitor,
             dns_cache,
             doh,
+            dns_guard,
             lan_hostname,
             ui: config.ui.clone(),
             time,
@@ -254,6 +256,7 @@ mod tests {
                     ..Default::default()
                 },
                 cache: LandscapeDnsCacheConfig { capacity: Some(123), ..Default::default() },
+                guard: Default::default(),
             },
             metric: LandscapeMetricConfig {
                 connect: crate::system::config::ConnectMetricConfig {

@@ -1,9 +1,10 @@
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use hickory_proto::rr::{Record, RecordType};
 use landscape_common::{
-    system::config::{DohRuntimeConfig, LanHostnameRuntimeConfig},
+    system::config::{DnsGuardRuntimeConfig, DohRuntimeConfig, LanHostnameRuntimeConfig},
     system::metric::dns::DnsOutcome,
 };
 use landscape_core::lan_device::LanDeviceDirectory;
@@ -12,6 +13,7 @@ use crate::{domain::ParsedDomain, resolve::answer::response_code_for};
 
 mod arpa;
 mod ddr;
+mod encrypted;
 mod forward;
 mod ports;
 mod zone;
@@ -60,6 +62,7 @@ pub struct LocalResolver {
     local_answer_provider: Option<Arc<dyn LocalDnsAnswerProvider>>,
     doh_advertise_provider: Option<Arc<dyn DohAdvertiseProvider>>,
     doh_runtime: Arc<arc_swap::ArcSwapOption<DohRuntimeConfig>>,
+    guard: Arc<ArcSwap<DnsGuardRuntimeConfig>>,
 }
 
 impl LocalResolver {
@@ -76,7 +79,32 @@ impl LocalResolver {
             local_answer_provider,
             doh_advertise_provider,
             doh_runtime,
+            guard: Default::default(),
         }
+    }
+
+    pub fn set_guard(&self, config: DnsGuardRuntimeConfig) {
+        self.guard.store(Arc::new(config));
+    }
+
+    /// Whether `domain` belongs to an encrypted DNS service that `client` must
+    /// not use to get around this resolver.
+    pub fn blocks_encrypted_dns(&self, domain: &ParsedDomain, client: Option<IpAddr>) -> bool {
+        let guard = self.guard.load();
+        guard.block_encrypted
+            && encrypted::is_encrypted_dns_name(domain.name())
+            && !client.is_some_and(|ip| self.is_exempt(&guard, ip))
+    }
+
+    fn is_exempt(&self, guard: &DnsGuardRuntimeConfig, client: IpAddr) -> bool {
+        if guard.exempt_devices.is_empty() {
+            return false;
+        }
+        let device = match client.to_canonical() {
+            IpAddr::V4(ip) => self.directory.entry_by_ipv4(&ip),
+            IpAddr::V6(ip) => self.directory.entry_by_ipv6(&ip),
+        };
+        device.and_then(|device| device.mac).is_some_and(|mac| guard.exempt_devices.contains(&mac))
     }
 
     fn is_enabled(&self) -> bool {

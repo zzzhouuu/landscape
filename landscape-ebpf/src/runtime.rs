@@ -22,7 +22,10 @@ use crate::maps::wan_trie::dispatcher::WanTrieDispatcher;
 use crate::metric::EbpfMetricSourceFactory;
 use crate::route_backbone::RouteBackbone;
 use crate::xdp_attach::XdpAttach;
-use crate::{dns_result_sink::EbpfDnsResultSink, flow_socket_registrar::EbpfFlowSocketRegistrar};
+use crate::{
+    dns_guard::EbpfDnsGuard, dns_result_sink::EbpfDnsResultSink,
+    flow_socket_registrar::EbpfFlowSocketRegistrar,
+};
 
 /// bpffs root directory for `space`.
 fn root_for_space(space: &str) -> std::path::PathBuf {
@@ -151,6 +154,13 @@ impl EbpfRuntime {
     /// bound to this runtime's map space.
     pub fn flow_socket_registrar(&self) -> EbpfFlowSocketRegistrar {
         EbpfFlowSocketRegistrar::new(self.paths.clone())
+    }
+
+    /// eBPF-backed
+    /// [`DnsGuardDataplane`](landscape_common::domain::dns::guard::DnsGuardDataplane)
+    /// bound to this runtime's map space.
+    pub fn dns_guard(&self) -> EbpfDnsGuard {
+        EbpfDnsGuard::new(self.paths.clone())
     }
 
     /// eBPF-backed [`crate::metric::MetricSourceFactory`] bound to this

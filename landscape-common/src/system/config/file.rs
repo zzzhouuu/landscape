@@ -88,6 +88,7 @@ impl LandscapeConfig {
         load!(store);
         load!(dns.cache);
         load!(dns.doh);
+        load!(dns.guard);
         load!(metric.connect);
         load!(metric.dns);
         load!(self_monitor);

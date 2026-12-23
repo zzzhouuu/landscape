@@ -1,3 +1,4 @@
+use crate::net::MacAddr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
@@ -6,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub struct LandscapeDnsConfig {
     pub cache: LandscapeDnsCacheConfig,
     pub doh: LandscapeDohConfig,
+    pub guard: LandscapeDnsGuardConfig,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
@@ -49,12 +51,32 @@ pub struct LandscapeDohConfig {
     pub http_endpoint: Option<String>,
 }
 
+/// Keeps LAN devices on the DNS service of this router.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct LandscapeDnsGuardConfig {
+    /// Answer LAN queries sent to port 53 of a public server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub redirect_plain: Option<bool>,
+    /// Block well-known encrypted DNS services for LAN devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(required = false, nullable = false))]
+    pub block_encrypted: Option<bool>,
+    /// MAC addresses of devices the guard leaves alone, such as a DNS server
+    /// on the LAN with its own upstreams.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(required = false, value_type = Vec<String>))]
+    pub exempt_devices: Vec<MacAddr>,
+}
+
 /// Old flat keys can coexist with nested tables until both blocks have been edited.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct DnsFileConfig {
     cache: LandscapeDnsCacheConfig,
     doh: LandscapeDohConfig,
+    guard: LandscapeDnsGuardConfig,
     cache_capacity: Option<u32>,
     cache_ttl: Option<u32>,
     negative_cache_ttl: Option<u32>,
@@ -78,6 +100,7 @@ impl From<DnsFileConfig> for LandscapeDnsConfig {
                 listen_port: file.doh.listen_port.or(file.doh_listen_port),
                 http_endpoint: file.doh.http_endpoint.or(file.doh_http_endpoint),
             },
+            guard: file.guard,
         }
     }
 }
@@ -102,6 +125,9 @@ mod tests {
             persist = true
             [doh]
             listen_port = 8443
+            [guard]
+            redirect_plain = true
+            exempt_devices = ["02:00:00:00:00:35"]
             "#,
         )
         .unwrap();
@@ -113,6 +139,9 @@ mod tests {
         assert_eq!(config.cache.persist, Some(true));
         assert_eq!(config.doh.http_endpoint.as_deref(), Some("/old"));
         assert_eq!(config.doh.listen_port, Some(8443));
+        assert_eq!(config.guard.redirect_plain, Some(true));
+        assert_eq!(config.guard.block_encrypted, None);
+        assert_eq!(config.guard.exempt_devices, [MacAddr::new(2, 0, 0, 0, 0, 0x35)]);
         let saved = toml::to_string(&config).unwrap();
         assert!(!saved.contains("tcp_enabled") && !saved.contains("cache_ttl"));
         assert_eq!(toml::from_str::<LandscapeDnsConfig>(&saved).unwrap(), config);

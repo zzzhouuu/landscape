@@ -7,7 +7,7 @@ use hickory_proto::rr::Record;
 use landscape_common::domain::dns::redirect::{DNSRedirectRuntimeRule, DnsRedirectAnswerMode};
 use landscape_common::domain::dns::rule::{DomainConfig, DomainMatchType, FilterResult};
 use landscape_common::domain::flow::{DnsRuntimeMarkInfo, NoopDnsResultSink};
-use landscape_common::system::config::LanHostnameRuntimeConfig;
+use landscape_common::system::config::{DnsGuardRuntimeConfig, LanHostnameRuntimeConfig};
 use landscape_common::system::metric::dns::DnsOutcome;
 use landscape_core::lan_device::LanDeviceDirectory;
 use std::net::IpAddr;
@@ -398,14 +398,14 @@ mod tests {
 
             // resolver.arpa. → resolver branch
             let answer = handler
-                .resolve_query(&ParsedDomain::new("resolver.arpa.").unwrap(), RecordType::A)
+                .resolve_query(&ParsedDomain::new("resolver.arpa.").unwrap(), RecordType::A, None)
                 .await;
             assert!(answer.dns.records.is_empty());
             assert_eq!(answer.outcome, DnsOutcome::Local);
 
             // home.arpa. is not the default `lan` zone.
             let answer = handler
-                .resolve_query(&ParsedDomain::new("home.arpa.").unwrap(), RecordType::A)
+                .resolve_query(&ParsedDomain::new("home.arpa.").unwrap(), RecordType::A, None)
                 .await;
             assert!(answer.dns.records.is_empty());
             assert_eq!(answer.outcome, DnsOutcome::NxDomain);
@@ -415,6 +415,7 @@ mod tests {
                 .resolve_query(
                     &ParsedDomain::new("1.0.0.10.in-addr.arpa.").unwrap(),
                     RecordType::PTR,
+                    None,
                 )
                 .await;
             assert!(answer.dns.records.is_empty());
@@ -427,13 +428,18 @@ mod tests {
                     )
                     .unwrap(),
                     RecordType::PTR,
+                    None,
                 )
                 .await;
             assert!(answer.dns.records.is_empty());
 
             // evilresolver.arpa. is not resolver → NXDOMAIN
             let answer = handler
-                .resolve_query(&ParsedDomain::new("evilresolver.arpa.").unwrap(), RecordType::A)
+                .resolve_query(
+                    &ParsedDomain::new("evilresolver.arpa.").unwrap(),
+                    RecordType::A,
+                    None,
+                )
                 .await;
             assert!(answer.dns.records.is_empty());
             assert_eq!(answer.outcome, DnsOutcome::NxDomain);
@@ -452,12 +458,12 @@ mod tests {
 
             // A disabled config does not own private PTR queries: they fall
             // through to the cache/upstream stage (no rules → NOERROR/empty).
-            let answer = handler.resolve_query(&domain, RecordType::PTR).await;
+            let answer = handler.resolve_query(&domain, RecordType::PTR, None).await;
             assert!(answer.dns.records.is_empty());
             assert_eq!(answer.outcome, DnsOutcome::Normal);
 
             let loopback_domain = ParsedDomain::new("1.0.0.127.in-addr.arpa.").unwrap();
-            let answer = handler.resolve_query(&loopback_domain, RecordType::PTR).await;
+            let answer = handler.resolve_query(&loopback_domain, RecordType::PTR, None).await;
             assert_eq!(answer.outcome, DnsOutcome::Local);
             assert_eq!(answer.dns.records.len(), 1);
         });
@@ -753,6 +759,28 @@ mod tests {
             assert_eq!(answer.authorities.len(), 1);
             let RData::SOA(soa) = &answer.authorities[0].data else { panic!("expected an SOA") };
             assert_eq!((answer.authorities[0].ttl, soa.minimum), (60, 60));
+        }
+
+        #[tokio::test]
+        async fn encrypted_dns_names_are_blocked_unless_allowed() {
+            let domain = ParsedDomain::new("chrome.cloudflare-dns.com").unwrap();
+            let guard = DnsGuardRuntimeConfig { block_encrypted: true, ..Default::default() };
+            let outcome = |handler: DnsRequestHandler| {
+                let domain = domain.clone();
+                async move { handler.resolve_query(&domain, RecordType::A, None).await.outcome }
+            };
+            let handler = make_test_handler(vec![], vec![]);
+            assert_ne!(outcome(handler.clone()).await, DnsOutcome::Block);
+            handler.snapshot.local_resolver().set_guard(guard.clone());
+            assert_eq!(outcome(handler).await, DnsOutcome::Block);
+
+            let allow = DNSRedirectRuntimeRule {
+                answer_mode: DnsRedirectAnswerMode::Allow,
+                ..test_static_redirect_rule("chrome.cloudflare-dns.com", vec![], 60)
+            };
+            let handler = make_test_handler(vec![], vec![allow]);
+            handler.snapshot.local_resolver().set_guard(guard);
+            assert_ne!(outcome(handler).await, DnsOutcome::Block);
         }
 
         #[tokio::test]
@@ -1190,7 +1218,7 @@ mod tests {
                 test_handler_with_config(optimistic_config(), 1, vec![rule.clone()], vec![]);
             cache_expired(&handler, &rule, ResponseCode::NoError, Duration::from_secs(60)).await;
             let req = request();
-            let hit = handler.resolve_query(&req.domain, RecordType::A).await;
+            let hit = handler.resolve_query(&req.domain, RecordType::A, None).await;
             assert_eq!(hit.outcome, DnsOutcome::Stale);
 
             // The upstream is held, so these can only be answered from the cache.
@@ -1258,7 +1286,7 @@ mod tests {
                 let failed = wire_answer(&handler, &req).await;
                 assert_eq!(failed.metadata.response_code, ResponseCode::ServFail);
                 let queries = server.queries();
-                let again = handler.resolve_query(&req.domain, RecordType::A).await;
+                let again = handler.resolve_query(&req.domain, RecordType::A, None).await;
                 assert_eq!(again.dns.response_code, ResponseCode::ServFail);
                 assert_eq!(again.outcome, DnsOutcome::Error);
                 assert_eq!(server.queries(), queries);
@@ -1345,7 +1373,7 @@ mod tests {
                         alias_ttl: Some(60),
                     });
                 }
-                let blocked = handler.resolve_query(&req.domain, RecordType::A).await;
+                let blocked = handler.resolve_query(&req.domain, RecordType::A, None).await;
                 assert_eq!(blocked.outcome, DnsOutcome::Block);
                 assert!(blocked.dns.records.is_empty());
                 assert_eq!(server.queries(), queries + 1);
@@ -1690,7 +1718,10 @@ mod tests {
             )
             .await;
         let domain = ParsedDomain::new(name).unwrap();
-        assert_eq!(handler.resolve_query(&domain, RecordType::A).await.outcome, DnsOutcome::Hit);
+        assert_eq!(
+            handler.resolve_query(&domain, RecordType::A, None).await.outcome,
+            DnsOutcome::Hit
+        );
         let higher = DNSRuntimeRule {
             id: Uuid::new_v4(),
             index: 1,
@@ -1699,7 +1730,7 @@ mod tests {
         };
         let (_, next) = DnsRequestHandler::test_engines_with_pool(init(vec![higher, rule]), &pool);
         handler.renew_dns_rules(next).await;
-        let answer = handler.resolve_query(&domain, RecordType::A).await;
+        let answer = handler.resolve_query(&domain, RecordType::A, None).await;
         assert_eq!(answer.outcome, DnsOutcome::Filter);
         assert!(answer.dns.records.is_empty());
         assert!(
@@ -1796,12 +1827,12 @@ mod tests {
         let new = handler_for(&rule, vec![], sink.clone());
         new.restore_cache(&entries).await;
         let kept = ParsedDomain::new("kept.example").unwrap();
-        let hit = new.resolve_query(&kept, RecordType::A).await;
+        let hit = new.resolve_query(&kept, RecordType::A, None).await;
         assert_eq!(hit.outcome, DnsOutcome::Hit);
         assert!((15..=20).contains(&hit.dns.records[0].ttl));
         assert_eq!(sink.0.lock().unwrap().len(), 1);
         let gone = ParsedDomain::new("gone.example").unwrap();
-        let negative = new.resolve_query(&gone, RecordType::A).await;
+        let negative = new.resolve_query(&gone, RecordType::A, None).await;
         assert_eq!(negative.dns.response_code, ResponseCode::NXDomain);
 
         let mut edited = rule.clone();

@@ -14,10 +14,12 @@ use landscape_common::{
         FlowMarkInfo,
         config::FlowBalanceMode,
         ip_mark::{IpConfig, IpMarkInfo, L4ProtoMatch, PortMarkInfo},
-        mark::{FlowMark, FlowMarkAction},
+        mark::{FlowMark, FlowMarkAction, LOCAL_DNS_MARK},
         trace::{FlowVerdictRequest, FlowVerdictSource, RouteCacheLayer},
     },
-    route::{RouteTargetInfo, WanRouteTarget},
+    net::MacAddr,
+    route::{LanRouteInfo, LanRouteMode, RouteTargetInfo, WanRouteTarget},
+    system::config::DnsGuardRuntimeConfig,
 };
 use libbpf_rs::{
     MapCore, ProgramInput,
@@ -28,14 +30,15 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
 use crate::{
     LandscapeMapPath,
     maps::{
+        dns_guard::set_dns_guard_with_maps,
         flow_dns::{create_flow_dns_inner_map_v4, create_flow_dns_inner_map_v6},
         flow_wanip::{
             create_inner_flow_match_map_v4, create_inner_flow_match_map_v6, set_dst_port_marks,
             set_flow_l4_rules_with_map,
         },
         route::{
-            cache::RouteCache, seed_flow_targets_v4_with_mode, seed_flow_targets_v6_with_mode,
-            trace_flow_verdict,
+            add_lan_route_inner_v4, add_lan_route_inner_v6, cache::RouteCache,
+            seed_flow_targets_v4_with_mode, seed_flow_targets_v6_with_mode, trace_flow_verdict,
         },
     },
     skel::{
@@ -367,8 +370,12 @@ fn run_xdp(lr: &XdpLanRouteSkel<'_>, pkt: &[u8]) -> (u32, u16) {
         .return_value;
     let chain = if ret == XDP_PASS && ctx_out.data >= META_SIZE as u32 {
         let magic = u32::from_ne_bytes(out[0..4].try_into().unwrap());
-        assert_eq!(magic, XDP_HANDOFF_TC_REDIRECT_MAGIC);
-        u16::from_ne_bytes(out[12..14].try_into().unwrap())
+        if magic == 0 {
+            0 // passed on without a route
+        } else {
+            assert_eq!(magic, XDP_HANDOFF_TC_REDIRECT_MAGIC);
+            u16::from_ne_bytes(out[12..14].try_into().unwrap())
+        }
     } else {
         0
     };
@@ -1485,4 +1492,137 @@ fn non_default_src_flow_32nd_slot_and_high_prio_ip_allows_frag_miss() {
         run_tc_lan_v6(&skel, &ipv6_udp_frag_nonfirst(V6_SRC, V6_DST, 0x8888_bbbb)).0,
         RET_SHOT
     );
+}
+
+// ── DNS guard ────────────────────────────────────────────────────────────────
+
+/// The guard decides before the route cache, so a warm entry for the same
+/// addresses does not let a query out.
+#[test]
+fn dns_guard_takes_over_plain_dns_and_drops_encrypted_dns() {
+    const RET_UNSPEC: i32 = -1;
+    const GOOGLE4: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
+    const GOOGLE6: Ipv6Addr = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+    const ADGUARD6: Ipv6Addr = Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0xad1, 0xff);
+    const VPN_DNS4: Ipv4Addr = Ipv4Addr::new(10, 9, 0, 53);
+    const VPN_DNS6: Ipv6Addr = Ipv6Addr::new(0xfd99, 0, 0, 0, 0, 0, 0, 0x53);
+    const LAN_DNS4: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 5);
+    const LAN_DNS6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 77, 0, 0, 0, 0, 5);
+
+    let pin = isolated_pin_root("dns-guard");
+    let maps = init_shared_maps_for_test(&pin);
+    let open = |name| libbpf_rs::MapHandle::from_pinned_path(pin.join(name)).unwrap();
+    let (guard, exempt) = (open("dns_guard_map"), open("dns_guard_exempt_map"));
+    seed_three_dst_ip_flows_v4(&maps.rt4_flow_target_map);
+    seed_three_dst_ip_flows_v6(&maps.rt6_flow_target_map);
+    let lan = |iface_ip: IpAddr, prefix| LanRouteInfo {
+        ifindex: 77,
+        iface_name: "lan-dns".into(),
+        iface_ip,
+        mac: None,
+        vid: None,
+        prefix,
+        mode: LanRouteMode::Reachable,
+    };
+    add_lan_route_inner_v4(&maps.rt4_lan_map, &lan(LAN_DNS4.into(), 24));
+    add_lan_route_inner_v6(&maps.rt6_lan_map, &lan(LAN_DNS6.into(), 64));
+
+    let mut tc_builder = TcLanRouteSkelBuilder::default();
+    tc_builder.object_builder_mut().pin_root_path(&pin).unwrap();
+    let mut tc_obj = std::mem::MaybeUninit::uninit();
+    let mut tc_open = tc_builder.open(&mut tc_obj).unwrap();
+    maps.reuse_route_cache(&mut tc_open.maps.rt_cache_ctrl_map, &mut tc_open.maps.rt_cache_arena);
+    let tc = tc_open.load().unwrap();
+    let mut xdp_builder = XdpLanRouteSkelBuilder::default();
+    xdp_builder.object_builder_mut().pin_root_path(&pin).unwrap();
+    let mut xdp_obj = std::mem::MaybeUninit::uninit();
+    let mut xdp_open = xdp_builder.open(&mut xdp_obj).unwrap();
+    maps.reuse_route_cache(&mut xdp_open.maps.rt_cache_ctrl_map, &mut xdp_open.maps.rt_cache_arena);
+    let xdp = xdp_open.load().unwrap();
+
+    let udp = |dst: IpAddr, port| match dst {
+        IpAddr::V4(dst) => ipv4_udp(V4_SRC, dst, 30001, port),
+        IpAddr::V6(dst) => ipv6_udp(V6_SRC, dst, 30001, port),
+    };
+    let tcp = |dst: IpAddr, port| match dst {
+        IpAddr::V4(dst) => ipv4_tcp(V4_SRC, dst, 30001, port),
+        IpAddr::V6(dst) => ipv6_tcp(V6_SRC, dst, 30001, port),
+    };
+    let run_tc = |pkt: &[u8]| {
+        let (ret, _, mark) = if pkt[12..14] == [0x08, 0x00] {
+            run_tc_lan_v4(&tc, pkt)
+        } else {
+            run_tc_lan_v6(&tc, pkt)
+        };
+        (ret, mark)
+    };
+    let set_with = |redirect_plain, block_encrypted, exempt_devices| {
+        let config = DnsGuardRuntimeConfig { redirect_plain, block_encrypted, exempt_devices };
+        set_dns_guard_with_maps(&guard, &exempt, &config).unwrap()
+    };
+    let set = |redirect_plain, block_encrypted| set_with(redirect_plain, block_encrypted, vec![]);
+    let forwarded = |pkt: &[u8]| {
+        assert_eq!(run_xdp(&xdp, pkt), (XDP_PASS, WAN1_CHAIN));
+        assert_eq!(run_tc(pkt).0, RET_REDIRECT);
+    };
+    // XDP hands the frame to TC without a route attached.
+    let local = |pkt: &[u8]| {
+        assert_eq!(run_xdp(&xdp, pkt), (XDP_PASS, 0));
+        assert_eq!(run_tc(pkt), (RET_UNSPEC, LOCAL_DNS_MARK));
+    };
+    let dropped = |pkt: &[u8]| {
+        assert_eq!(run_xdp(&xdp, pkt).0, XDP_DROP);
+        assert_eq!(run_tc(pkt).0, RET_SHOT);
+    };
+
+    let public = [IpAddr::from(GOOGLE4), GOOGLE6.into()];
+    let private = [IpAddr::from(VPN_DNS4), VPN_DNS6.into()];
+    let off = |dst: IpAddr| {
+        for port in [53, 443, 853] {
+            forwarded(&udp(dst, port));
+            forwarded(&tcp(dst, port));
+        }
+    };
+    public.into_iter().for_each(off);
+
+    set(true, false);
+    for dst in public {
+        local(&udp(dst, 53));
+        local(&tcp(dst, 53));
+        forwarded(&tcp(dst, 853));
+        forwarded(&tcp(dst, 443));
+    }
+    private.into_iter().for_each(off);
+    for dst in [IpAddr::from(LAN_DNS4), LAN_DNS6.into()] {
+        assert_ne!(run_tc(&udp(dst, 53)).1, LOCAL_DNS_MARK, "{dst} is on a LAN");
+    }
+
+    set(false, true);
+    for dst in public.into_iter().chain([ADGUARD6.into()]) {
+        forwarded(&udp(dst, 53));
+        for port in [443, 853] {
+            dropped(&udp(dst, port));
+            dropped(&tcp(dst, port));
+        }
+        forwarded(&tcp(dst, 80));
+    }
+    private.into_iter().for_each(off);
+    for dst in [IpAddr::from(V4_DST), V6_DST.into()] {
+        forwarded(&tcp(dst, 443));
+        dropped(&tcp(dst, 853));
+    }
+
+    // An exempt device keeps its own upstreams, over IPv4 and IPv6 alike.
+    let frame = udp(GOOGLE4.into(), 53);
+    let mac = MacAddr::from_arry(&frame[6..12]).unwrap();
+    set_with(true, true, vec![mac]);
+    public.into_iter().for_each(off);
+    set_with(true, true, vec![MacAddr::new(2, 9, 9, 9, 9, 9)]);
+    for dst in public {
+        local(&udp(dst, 53));
+        dropped(&tcp(dst, 853));
+    }
+
+    set(false, false);
+    public.into_iter().for_each(off);
 }

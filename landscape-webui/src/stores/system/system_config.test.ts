@@ -13,6 +13,8 @@ import {
   updateDnsCacheConfig,
   getDohConfig,
   updateDohConfig,
+  getDnsGuardConfig,
+  updateDnsGuardConfig,
   get_time_config_edit,
   update_time_config,
 } from "@/api/system/config";
@@ -28,6 +30,8 @@ vi.mock("@/api/system/config", () => ({
   updateDnsCacheConfig: vi.fn(),
   getDohConfig: vi.fn(),
   updateDohConfig: vi.fn(),
+  getDnsGuardConfig: vi.fn(),
+  updateDnsGuardConfig: vi.fn(),
   get_time_config_edit: vi.fn(),
   update_time_config: vi.fn(),
 }));
@@ -91,6 +95,24 @@ describe("DNS settings", () => {
     });
     expect(store.doh.hash).toBe("b");
     expect(getDnsCacheConfig).not.toHaveBeenCalled();
+  });
+
+  it("treats missing guard switches as off and saves both", async () => {
+    vi.mocked(getDnsGuardConfig).mockResolvedValue({ guard: {}, hash: "g" });
+    const store = useDnsConfigStore();
+    await store.loadGuard();
+    expect(store.guard.redirectPlain).toBe(false);
+    store.guard.blockEncrypted = true;
+    store.guard.exemptDevices = ["02:00:00:00:00:35"];
+    await store.saveGuard();
+    expect(updateDnsGuardConfig).toHaveBeenCalledWith({
+      new_guard: {
+        redirect_plain: false,
+        block_encrypted: true,
+        exempt_devices: ["02:00:00:00:00:35"],
+      },
+      expected_hash: "g",
+    });
   });
 
   it("lets cache save when DoH failed to load", async () => {

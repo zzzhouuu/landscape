@@ -12,6 +12,7 @@ pub struct DomainMatcher {
     full_domains: AHashSet<String>, // full: 规则 + domain: 规则自身（精确命中免走 trie）
     keyword_ac: AhoCorasick, // Aho-Corasick 自动机，用于关键字匹配
     subdomain_trie: Option<ZeroTrieSimpleAscii<Vec<u8>>>, // 双数组 trie，用于子域名匹配
+    exceptions: Option<Box<DomainMatcher>>, // 例外规则，命中时整体视为不匹配
 }
 
 impl DomainMatcher {
@@ -108,13 +109,25 @@ impl DomainMatcher {
             full_domains,
             keyword_ac,
             subdomain_trie,
+            exceptions: None,
         }
+    }
+
+    /// Never match the names matched by `exceptions`.
+    pub fn with_exceptions(mut self, exceptions: Vec<DomainConfig>) -> Self {
+        self.exceptions = (!exceptions.is_empty()).then(|| Box::new(Self::new(exceptions)));
+        self
     }
 
     /// Allocation-free match against a domain that is already normalized
     /// (lowercase, no trailing dot). This is the per-query hot path: no
     /// normalization, no reversed-string allocation.
     pub fn is_match_normalized(&self, normalized: &str) -> bool {
+        self.matches_rules(normalized)
+            && !self.exceptions.as_ref().is_some_and(|rules| rules.matches_rules(normalized))
+    }
+
+    fn matches_rules(&self, normalized: &str) -> bool {
         // 完全匹配（含 domain: 规则自身，精确命中免走 trie）
         if self.full_domains.contains(normalized) {
             return true;

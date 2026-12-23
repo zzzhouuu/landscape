@@ -4,8 +4,8 @@ use landscape_common::{
     database::error::DbError,
     domain::dns::rule::DomainMatchType,
     domain::geo::{
-        GeoDomainConfig, GeoFileCacheKey, GeoSiteFileConfig, QueryGeoKey,
-        site_attributes_from_json, site_attributes_to_json, site_pattern_is_valid,
+        GEO_SITE_EXCEPTION_ATTRIBUTE, GeoDomainConfig, GeoFileCacheKey, GeoSiteFileConfig,
+        QueryGeoKey, site_attributes_from_json, site_attributes_to_json, site_pattern_is_valid,
     },
     utils::time::get_f64_timestamp,
 };
@@ -377,11 +377,12 @@ impl SiteCacheRepository {
             "SELECT DISTINCT attr.value FROM geo_cache_entries AS e
              JOIN geo_site_rules AS r ON r.entry_id = e.id
              JOIN json_each(CASE WHEN json_valid(r.attributes) THEN r.attributes END) AS attr
-             WHERE e.name = ? AND e.geo_key = ? AND attr.type = 'text'
+             WHERE e.name = ? AND e.geo_key = ? AND attr.type = 'text' AND attr.value <> ?
              ORDER BY attr.value",
         )
         .bind(&key.name)
         .bind(key.key.to_ascii_uppercase())
+        .bind(GEO_SITE_EXCEPTION_ATTRIBUTE)
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)

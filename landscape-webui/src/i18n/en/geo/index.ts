@@ -41,6 +41,7 @@ export default {
     matched_rules: "Matching rules",
     all_rules: "All rules",
     no_rules: "No rules in this key",
+    exception: "Exception",
     load_failed: "Could not load GeoSite rules",
     view_key: "View GeoSite details for {name}/{key}",
     title: "Edit Geo Site Source",

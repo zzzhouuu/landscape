@@ -1260,6 +1260,58 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn alias_of_a_blocked_name_is_blocked_until_the_rule_is_removed() {
+            use hickory_proto::rr::rdata::CNAME;
+            if !mark_supported_or_fail() {
+                return;
+            }
+            let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
+            server.push_udp(ScriptedAction::Negative {
+                code: ResponseCode::NoError,
+                soa: Some((60, 60)),
+                alias_ttl: Some(60),
+            });
+            let rule = server_rule(&server, true);
+            let probe = make_test_handler(vec![rule.clone()], vec![]);
+            let req = request();
+            let answer = wire_answer(&probe, &req).await;
+            let RData::CNAME(CNAME(alias)) = &answer.answers[0].data else {
+                panic!("expected an alias");
+            };
+            let queries = server.queries();
+
+            let block = test_static_redirect_rule(&alias.to_ascii(), vec![], 60);
+            let block_id = block.redirect_id;
+            let handler = make_test_handler(vec![rule.clone()], vec![block]);
+            for cached in [false, true] {
+                if !cached {
+                    server.push_udp(ScriptedAction::Negative {
+                        code: ResponseCode::NoError,
+                        soa: Some((60, 60)),
+                        alias_ttl: Some(60),
+                    });
+                }
+                let blocked = handler.resolve_query(&req.domain, RecordType::A).await;
+                assert_eq!(blocked.outcome, DnsOutcome::Block);
+                assert!(blocked.dns.records.is_empty());
+                assert_eq!(server.queries(), queries + 1);
+            }
+            server.push_udp(ScriptedAction::Negative {
+                code: ResponseCode::NoError,
+                soa: Some((60, 60)),
+                alias_ttl: Some(60),
+            });
+            let report = handler.check_domain(&req.domain, RecordType::A, false).await;
+            assert_eq!((report.redirect_id, report.rule_id), (block_id, Some(rule.id)));
+            assert!(report.records.unwrap().is_empty());
+
+            handler.renew_redirect_rules(RedirectEngine::default()).await;
+            let queries = server.queries();
+            assert_eq!(wire_answer(&handler, &req).await.answers.len(), 1);
+            assert_eq!(server.queries(), queries);
+        }
+
+        #[tokio::test]
         async fn unservable_entries_wait_for_the_upstream() {
             if !mark_supported_or_fail() {
                 return;

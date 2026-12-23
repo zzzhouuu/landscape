@@ -130,6 +130,20 @@ impl<'a> ResolveChain<'a> {
         answer
     }
 
+    /// The block rule claiming an alias in the answer. Trackers hide behind
+    /// first-party names that are aliases of a blocked one. Checked when the
+    /// answer is served, so the cache is not affected by rule changes.
+    fn blocked_alias(&self, records: &[Record], query_type: RecordType) -> Option<RedirectAnswer> {
+        records
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::CNAME(target) => Some(ParsedDomain::from_wire_name(target.0.clone())),
+                _ => None,
+            })
+            .filter_map(|target| self.stage_redirect(&target, query_type))
+            .find(|answer| answer.outcome == DnsOutcome::Block)
+    }
+
     // ---- entry points ----
 
     /// The live query path up to the cache: redirect → local classification →
@@ -169,6 +183,13 @@ impl<'a> ResolveChain<'a> {
             self.runtime.cache.lookup(domain, query_type).await
         {
             let filtered = is_type_filtered(query_type, &filter);
+            // Filtered queries never go upstream, so there is nothing to refresh.
+            let stale = stale && !filtered;
+            if let Some(block) = self.blocked_alias(&dns.records, query_type) {
+                let code = block.response_code();
+                let blocked = DnsQueryAnswer::local(block.records, block.outcome, code);
+                return Resolution::Answered(DnsQueryAnswer { stale, ..blocked });
+            }
             let outcome = if dns.response_code == ResponseCode::NXDomain {
                 DnsOutcome::NxDomain
             } else if filtered {
@@ -183,8 +204,7 @@ impl<'a> ResolveChain<'a> {
                 dns,
                 outcome,
                 authoritative: false,
-                // Filtered queries never go upstream, so there is nothing to refresh.
-                stale: stale && !filtered,
+                stale,
             });
         }
 
@@ -230,6 +250,10 @@ impl<'a> ResolveChain<'a> {
                 CacheWritePolicy::Write { query_filtered: false },
             )
             .await;
+        if let Some(block) = self.blocked_alias(&dns.records, query_type) {
+            let code = block.response_code();
+            return DnsQueryAnswer::local(block.records, block.outcome, code);
+        }
         let outcome = match dns.response_code {
             ResponseCode::NoError => DnsOutcome::Normal,
             ResponseCode::NXDomain => DnsOutcome::NxDomain,
@@ -289,6 +313,10 @@ impl<'a> ResolveChain<'a> {
                 // shows what a client would currently see.
                 let answer =
                     self.stage_rule(domain, query_type, resolver, CacheWritePolicy::ReadOnly).await;
+                if let Some(block) = self.blocked_alias(&answer.records, query_type) {
+                    report_block(&mut result, block);
+                    return result;
+                }
                 // NXDOMAIN can carry the CNAME chain leading to the missing target.
                 if answer.response_code == ResponseCode::NoError
                     || (answer.response_code == ResponseCode::NXDomain
@@ -380,6 +408,11 @@ impl<'a> ResolveChain<'a> {
         let answer = self
             .stage_rule(domain, query_type, resolver, CacheWritePolicy::Write { query_filtered })
             .await;
+        if let Some(block) = self.blocked_alias(&answer.records, query_type) {
+            self.runtime.cache.refresh_marks();
+            report_block(&mut result, block);
+            return Ok(result);
+        }
         result.records = Some(match answer.response_code {
             ResponseCode::NoError | ResponseCode::NXDomain => {
                 report_records(answer.records, query_type, apply_filter.then_some(&filter))
@@ -442,6 +475,13 @@ where
         Ok(result) => result,
         Err(_) => Err(DnsServiceError::Timeout),
     }
+}
+
+/// Reports the block rule that claimed an alias, as if it had matched the name.
+fn report_block(result: &mut CheckChainDnsResult, block: RedirectAnswer) {
+    result.redirect_id = block.redirect_id;
+    result.dynamic_redirect_source = block.dynamic_redirect_source;
+    result.records = Some(crate::to_common_records(block.records));
 }
 
 fn report_records(

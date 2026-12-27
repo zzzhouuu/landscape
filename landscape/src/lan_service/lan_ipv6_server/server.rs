@@ -8,10 +8,10 @@ use std::{
 use landscape_common::{
     database::error::DbError,
     domain::lan::ipv6::LanPrefixGroupConfig,
-    event::hub::{IPv6AssignEvent, IPv6AssignEventSender, IPv6AssignInfo, Ipv6AssignAddress},
+    event::hub::{Ipv6AssignAddress, Ipv6AssignEvent, Ipv6AssignEventSender, Ipv6AssignInfo},
     net::MacAddr,
     net_proto::icmpv6::messages::Icmpv6Message,
-    route::{LanIPv6RouteKey, LanRouteInfo, LanRouteMode},
+    route::{LanIpv6RouteKey, LanRouteInfo, LanRouteMode},
     service::{ServiceHandle, ServiceStatus},
 };
 use landscape_core::pd_prefix::IAPrefixMap;
@@ -24,7 +24,7 @@ use landscape_common::net_proto::udp::dhcp::v6::{
 use landscape_common::net_proto::udp::dhcp::{Encodable, Encoder};
 
 use super::{
-    Ipv6LanReplyParams, Ipv6ServerStatus, compute_subnets,
+    Ipv6LanReplyParams, Ipv6ServerState, compute_subnets,
     connection::{get_dhcpv6_connect, get_icmp_connect},
     dhcpv6, icmpv6, ra,
 };
@@ -37,7 +37,7 @@ use crate::{
 use dashmap::DashMap;
 use landscape_common::domain::lan::mac_binding::MacBindingDataplane;
 
-use landscape_ebpf::chain::ip6_dao_event::Ip6DaoEvent;
+use landscape_ebpf::chain::ip6_dao_event::Ipv6DaoEvent;
 use uuid::Uuid;
 
 const LEASE_EXPIRE_INTERVAL: u64 = 60 * 10;
@@ -139,7 +139,7 @@ impl SlaacVerificationQueue {
 
 /// Awaits the next DAD event; once the channel is gone, the future never
 /// resolves so the enclosing select simply stops serving this arm.
-async fn dad_recv(rx: &mut Option<mpsc::Receiver<Ip6DaoEvent>>) -> Option<Ip6DaoEvent> {
+async fn dad_recv(rx: &mut Option<mpsc::Receiver<Ipv6DaoEvent>>) -> Option<Ipv6DaoEvent> {
     match rx.as_mut() {
         Some(rx) => rx.recv().await,
         None => std::future::pending().await,
@@ -147,7 +147,7 @@ async fn dad_recv(rx: &mut Option<mpsc::Receiver<Ip6DaoEvent>>) -> Option<Ip6Dao
 }
 
 async fn handle_ra_tick(
-    share_status: &Arc<Mutex<Ipv6ServerStatus>>,
+    share_status: &Arc<Mutex<Ipv6ServerState>>,
     params: &Ipv6LanReplyParams,
     mac_addr: &MacAddr,
     icmp_ad_interval: u32,
@@ -166,13 +166,13 @@ async fn handle_icmp_msg(
     result: Option<(Vec<u8>, SocketAddr)>,
     iface_name: &str,
     service_status: &ServiceHandle,
-    share_status: &Arc<Mutex<Ipv6ServerStatus>>,
+    share_status: &Arc<Mutex<Ipv6ServerState>>,
     mac_link_cache: &Arc<MacLinkMapCache>,
     params: &Ipv6LanReplyParams,
     mac_addr: &MacAddr,
     icmp_ad_interval: u32,
     icmp_sender: &Arc<UdpSocket>,
-    ipv6_assign_sender: &IPv6AssignEventSender,
+    ipv6_assign_sender: &Ipv6AssignEventSender,
     link_ifindex: u32,
     device_id_map: &DashMap<MacAddr, Uuid>,
     slaac_verifications: &mut SlaacVerificationQueue,
@@ -253,7 +253,7 @@ async fn handle_icmp_msg(
                 icmpv6::SlaacActionResult::Allocated { mac, ip } => {
                     let device_id = device_id_map.get(&mac).map(|r| *r.value());
                     if let Err(e) =
-                        ipv6_assign_sender.try_send(IPv6AssignEvent::Allocated(IPv6AssignInfo {
+                        ipv6_assign_sender.try_send(Ipv6AssignEvent::Allocated(Ipv6AssignInfo {
                             iface_name: iface_name.to_string(),
                             mac,
                             ips: vec![Ipv6AssignAddress::slaac(ip)],
@@ -316,11 +316,11 @@ async fn handle_dhcp_msg(
     vid: u16,
     mac_link_cache: &Arc<MacLinkMapCache>,
     service_status: &ServiceHandle,
-    share_status: &Arc<Mutex<Ipv6ServerStatus>>,
+    share_status: &Arc<Mutex<Ipv6ServerState>>,
     server_duid: &[u8],
     params: &Ipv6LanReplyParams,
     dhcp_sender: &Arc<UdpSocket>,
-    ipv6_assign_sender: &IPv6AssignEventSender,
+    ipv6_assign_sender: &Ipv6AssignEventSender,
     route_service: &IpRouteService,
     device_id_map: &DashMap<MacAddr, Uuid>,
     dataplane: &dyn MacBindingDataplane,
@@ -370,7 +370,7 @@ async fn handle_dhcp_msg(
             for (mac, grouped_ips) in alloc_by_mac {
                 let device_id = device_id_map.get(&mac).map(|r| *r.value());
                 if let Err(e) =
-                    ipv6_assign_sender.try_send(IPv6AssignEvent::Allocated(IPv6AssignInfo {
+                    ipv6_assign_sender.try_send(Ipv6AssignEvent::Allocated(Ipv6AssignInfo {
                         iface_name: iface_name.to_string(),
                         mac,
                         ips: grouped_ips,
@@ -391,7 +391,7 @@ async fn handle_dhcp_msg(
             }
             for (mac, grouped_ips) in exp_by_mac {
                 let device_id = device_id_map.get(&mac).map(|r| *r.value());
-                let _ = ipv6_assign_sender.try_send(IPv6AssignEvent::Expired(IPv6AssignInfo {
+                let _ = ipv6_assign_sender.try_send(Ipv6AssignEvent::Expired(Ipv6AssignInfo {
                     iface_name: iface_name.to_string(),
                     mac,
                     ips: grouped_ips,
@@ -407,7 +407,7 @@ async fn handle_dhcp_msg(
     for change in &pd_route_changes {
         for (prefix, len) in &change.old_routes {
             del_route(*prefix, *len, iface_name);
-            let key = LanIPv6RouteKey {
+            let key = LanIpv6RouteKey {
                 iface_name: iface_name.to_string(),
                 subnet: *prefix,
                 prefix_len: *len,
@@ -425,7 +425,7 @@ async fn handle_dhcp_msg(
                 prefix: *len,
                 mode: LanRouteMode::NextHop { next_hop_ip: IpAddr::V6(client_ll) },
             };
-            let key = LanIPv6RouteKey {
+            let key = LanIpv6RouteKey {
                 iface_name: iface_name.to_string(),
                 subnet: *prefix,
                 prefix_len: *len,
@@ -440,8 +440,8 @@ async fn handle_dhcp_msg(
 #[allow(clippy::too_many_arguments)]
 async fn handle_expire_tick(
     iface_name: &str,
-    share_status: &Arc<Mutex<Ipv6ServerStatus>>,
-    ipv6_assign_sender: &IPv6AssignEventSender,
+    share_status: &Arc<Mutex<Ipv6ServerState>>,
+    ipv6_assign_sender: &Ipv6AssignEventSender,
     route_service: &IpRouteService,
     slaac_probe_t1: u64,
     slaac_probe_t2: u64,
@@ -460,7 +460,7 @@ async fn handle_expire_tick(
                 .into_iter()
                 .map(Ipv6AssignAddress::dhcpv6)
                 .collect::<Vec<_>>();
-            let _ = ipv6_assign_sender.try_send(IPv6AssignEvent::Expired(IPv6AssignInfo {
+            let _ = ipv6_assign_sender.try_send(Ipv6AssignEvent::Expired(Ipv6AssignInfo {
                 iface_name: iface_name.to_string(),
                 mac: na.mac,
                 ips,
@@ -477,7 +477,7 @@ async fn handle_expire_tick(
         let sweep = status.slaac_expire_sweep(slaac_probe_t1, slaac_probe_t2);
         for (ip, mac) in &sweep.expired {
             let device_id = device_id_map.get(mac).map(|r| *r.value());
-            let _ = ipv6_assign_sender.try_send(IPv6AssignEvent::Expired(IPv6AssignInfo {
+            let _ = ipv6_assign_sender.try_send(Ipv6AssignEvent::Expired(Ipv6AssignInfo {
                 iface_name: iface_name.to_string(),
                 mac: *mac,
                 ips: vec![Ipv6AssignAddress::slaac(*ip)],
@@ -501,7 +501,7 @@ async fn handle_expire_tick(
     for (_sub_index, routes) in &pd_cleanups {
         for (prefix, len) in routes {
             del_route(*prefix, *len, iface_name);
-            let key = LanIPv6RouteKey {
+            let key = LanIpv6RouteKey {
                 iface_name: iface_name.to_string(),
                 subnet: *prefix,
                 prefix_len: *len,
@@ -519,8 +519,8 @@ pub async fn start_ipv6_lan_server(
     mac_addr: MacAddr,
     service_status: ServiceHandle,
     icmp_ad_interval: u32,
-    ipv6_assign_sender: &IPv6AssignEventSender,
-    share_status: Arc<Mutex<Ipv6ServerStatus>>,
+    ipv6_assign_sender: &Ipv6AssignEventSender,
+    share_status: Arc<Mutex<Ipv6ServerState>>,
     mac_link_cache: Arc<MacLinkMapCache>,
     prefix_groups: Vec<LanPrefixGroupConfig>,
     prefix_map: IAPrefixMap,
@@ -529,7 +529,7 @@ pub async fn start_ipv6_lan_server(
     route_service: IpRouteService,
     device_id_map: Arc<DashMap<MacAddr, Uuid>>,
     mut reconf_rx: mpsc::UnboundedReceiver<MacAddr>,
-    dad_rx: mpsc::Receiver<Ip6DaoEvent>,
+    dad_rx: mpsc::Receiver<Ipv6DaoEvent>,
     dataplane: Arc<dyn MacBindingDataplane>,
 ) -> Result<(), DbError> {
     let mut dad_rx = Some(dad_rx);
@@ -584,7 +584,7 @@ pub async fn start_ipv6_lan_server(
         for mac in &static_macs {
             let ips = status.all_assigned_addrs_for_mac(mac);
             let device_id = device_id_map.get(mac).map(|r| *r.value());
-            let _ = ipv6_assign_sender.try_send(IPv6AssignEvent::Flush(IPv6AssignInfo {
+            let _ = ipv6_assign_sender.try_send(Ipv6AssignEvent::Flush(Ipv6AssignInfo {
                 iface_name: iface_name.clone(),
                 mac: *mac,
                 ips,
@@ -609,7 +609,7 @@ pub async fn start_ipv6_lan_server(
             prefix: sn.sub_prefix_len,
             mode: LanRouteMode::Reachable,
         };
-        let key = LanIPv6RouteKey {
+        let key = LanIpv6RouteKey {
             iface_name: iface_name.clone(),
             subnet: sn.sub_prefix,
             prefix_len: sn.sub_prefix_len,
@@ -784,7 +784,7 @@ pub async fn start_ipv6_lan_server(
                         let ips = status.all_assigned_addrs_for_mac(mac);
                         let device_id = device_id_map.get(mac).map(|r| *r.value());
                         let _ =
-                            ipv6_assign_sender.try_send(IPv6AssignEvent::Flush(IPv6AssignInfo {
+                            ipv6_assign_sender.try_send(Ipv6AssignEvent::Flush(Ipv6AssignInfo {
                                 iface_name: iface_name.clone(),
                                 mac: *mac,
                                 ips,
@@ -814,7 +814,7 @@ pub async fn start_ipv6_lan_server(
                     }
                     del_iface_ip(sn.sub_router, sn.sub_prefix_len, &iface_name);
                     del_route(sn.sub_prefix, sn.sub_prefix_len, &iface_name);
-                    let key = LanIPv6RouteKey {
+                    let key = LanIpv6RouteKey {
                         iface_name: iface_name.clone(),
                         subnet: sn.sub_prefix,
                         prefix_len: sn.sub_prefix_len,
@@ -837,7 +837,7 @@ pub async fn start_ipv6_lan_server(
                         prefix: sn.sub_prefix_len,
                         mode: LanRouteMode::Reachable,
                     };
-                    let key = LanIPv6RouteKey {
+                    let key = LanIpv6RouteKey {
                         iface_name: iface_name.clone(),
                         subnet: sn.sub_prefix,
                         prefix_len: sn.sub_prefix_len,
@@ -852,7 +852,7 @@ pub async fn start_ipv6_lan_server(
                 for cleanup in &cleanups {
                     for (prefix, len) in &cleanup.routes {
                         del_route(*prefix, *len, &iface_name);
-                        let key = LanIPv6RouteKey {
+                        let key = LanIpv6RouteKey {
                             iface_name: iface_name.clone(),
                             subnet: *prefix,
                             prefix_len: *len,

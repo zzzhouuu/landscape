@@ -1,10 +1,10 @@
 import type {
-  HealthCheckRuntime,
-  PortalRuntime,
-  PdRuntime,
+  WanHealthCheckStatus,
+  PortalPhase,
+  WanPdPhase,
   ServiceStatus,
-  V4Runtime,
-  WanLinkHealthState,
+  WanIpv4Status,
+  WanLinkHealthStatus,
   WanUpstreamDns,
 } from "@landscape-router/types/api/schemas";
 
@@ -25,7 +25,7 @@ export interface RuntimeDisplay {
 }
 
 export function formatPortalRuntime(
-  state: PortalRuntime,
+  state: PortalPhase,
   t: RuntimeT,
 ): RuntimeDisplay {
   const tone: TagTone =
@@ -39,8 +39,8 @@ export function formatPortalRuntime(
   return { text: t("network.portal.state." + state), tone };
 }
 
-export function formatV4Runtime(
-  rt: V4Runtime,
+export function formatWanIpv4Runtime(
+  rt: WanIpv4Status,
   t: RuntimeT,
   mask: RuntimeMask = identity_mask,
 ): RuntimeDisplay {
@@ -57,7 +57,7 @@ export function formatV4Runtime(
         tone: "success",
       };
     case "dhcp":
-      return formatDhcpV4(rt, t, mask);
+      return formatDhcpv4(rt, t, mask);
     case "pppoe":
       return formatPppoe(rt, t, mask);
     case "pppd":
@@ -65,8 +65,8 @@ export function formatV4Runtime(
   }
 }
 
-function formatDhcpV4(
-  rt: V4Runtime & { t: "dhcp" },
+function formatDhcpv4(
+  rt: WanIpv4Status & { t: "dhcp" },
   t: RuntimeT,
   mask: RuntimeMask,
 ): RuntimeDisplay {
@@ -127,7 +127,7 @@ export function upstreamDnsRows(
 }
 
 function formatPppoe(
-  rt: V4Runtime,
+  rt: WanIpv4Status,
   t: RuntimeT,
   mask: RuntimeMask,
 ): RuntimeDisplay {
@@ -167,7 +167,7 @@ function formatPppoe(
 }
 
 function formatPppd(
-  rt: V4Runtime,
+  rt: WanIpv4Status,
   t: RuntimeT,
   mask: RuntimeMask,
 ): RuntimeDisplay {
@@ -202,7 +202,7 @@ function formatPppd(
 }
 
 export function formatPdRuntime(
-  rt: PdRuntime,
+  rt: WanPdPhase,
   t: RuntimeT,
   mask: RuntimeMask = identity_mask,
 ): RuntimeDisplay {
@@ -266,7 +266,7 @@ export function formatServiceStatus(
 }
 
 export function formatHealthState(
-  state: WanLinkHealthState,
+  state: WanLinkHealthStatus,
   t: RuntimeT,
 ): RuntimeDisplay {
   switch (state) {
@@ -294,7 +294,7 @@ export interface HealthRuntimeDisplay {
 }
 
 export function formatHealthRuntime(
-  rt: HealthCheckRuntime,
+  rt: WanHealthCheckStatus,
   t: RuntimeT,
   mask: RuntimeMask = identity_mask,
 ): HealthRuntimeDisplay {

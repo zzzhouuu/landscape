@@ -2,13 +2,13 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use landscape_common::net::MacAddr;
-use landscape_common::net_proto::udp::dhcp::DhcpV6MessageType;
+use landscape_common::net_proto::udp::dhcp::Dhcpv6MessageType;
 use landscape_common::net_proto::udp::dhcp::v6::{
     self, Authentication, IAAddr, IANA, IAPD, IAPrefix, Status, StatusCode,
 };
 use landscape_common::net_proto::udp::dhcp::{Decodable, Decoder, Encodable, Encoder};
 
-use super::{Ipv6LanReplyParams, Ipv6ServerStatus, offer_lifetime};
+use super::{Ipv6LanReplyParams, Ipv6ServerState, offer_lifetime};
 use crate::lan_service::lan_ipv6_service::MacLinkMapCache;
 
 // ── Result types ───────────────────────────────────────────────────────────
@@ -33,7 +33,7 @@ pub struct PdRouteChange {
 
 #[allow(clippy::too_many_arguments)]
 pub fn process_dhcpv6_msg(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     msg_bytes: &[u8],
     client_addr: SocketAddr,
     server_duid: &[u8],
@@ -86,7 +86,7 @@ pub fn process_dhcpv6_msg(
     let iapd_id = extract_iapd_id(&msg);
 
     match msg.msg_type() {
-        DhcpV6MessageType::Solicit => handle_solicit(
+        Dhcpv6MessageType::Solicit => handle_solicit(
             status,
             &msg,
             &client_duid,
@@ -99,7 +99,7 @@ pub fn process_dhcpv6_msg(
             client_addr,
         ),
 
-        DhcpV6MessageType::Request | DhcpV6MessageType::Renew | DhcpV6MessageType::Rebind => {
+        Dhcpv6MessageType::Request | Dhcpv6MessageType::Renew | Dhcpv6MessageType::Rebind => {
             handle_request_or_renew(
                 status,
                 &msg,
@@ -114,17 +114,17 @@ pub fn process_dhcpv6_msg(
             )
         }
 
-        DhcpV6MessageType::Release => {
+        Dhcpv6MessageType::Release => {
             handle_release(status, &msg, &client_duid, mac, server_duid, client_addr)
         }
 
-        DhcpV6MessageType::Decline => handle_decline(status, &client_duid, mac, client_addr),
+        Dhcpv6MessageType::Decline => handle_decline(status, &client_duid, mac, client_addr),
 
-        DhcpV6MessageType::Confirm => {
+        Dhcpv6MessageType::Confirm => {
             handle_confirm(status, &msg, &client_duid, mac, server_duid, client_addr)
         }
 
-        DhcpV6MessageType::InformationRequest => {
+        Dhcpv6MessageType::InformationRequest => {
             handle_info_request(status, &msg, &client_duid, server_duid, dns_servers, client_addr)
         }
 
@@ -137,8 +137,8 @@ pub fn process_dhcpv6_msg(
 
 fn resolve_mac(
     duid: &[u8],
-    msg_type: DhcpV6MessageType,
-    status: &Ipv6ServerStatus,
+    msg_type: Dhcpv6MessageType,
+    status: &Ipv6ServerState,
     mac_link_cache: &Arc<MacLinkMapCache>,
     ifindex: u32,
     client_ll: &Ipv6Addr,
@@ -152,7 +152,7 @@ fn resolve_mac(
         return Some(mac);
     }
     // 3. Solicit/Request: try MacLinkMapCache before giving up
-    if matches!(msg_type, DhcpV6MessageType::Solicit | DhcpV6MessageType::Request) {
+    if matches!(msg_type, Dhcpv6MessageType::Solicit | Dhcpv6MessageType::Request) {
         return mac_link_cache.lookup_mac_by_ll(ifindex, client_ll);
     }
     // 4. Renew/Rebind/Release/Decline/Confirm: lease should exist, but if not, skip
@@ -184,7 +184,7 @@ fn reconf_auth_option(key: &[u8; 16]) -> v6::DhcpOption {
 
 #[allow(clippy::too_many_arguments)]
 fn handle_solicit(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     iana_id: Option<u32>,
@@ -202,7 +202,7 @@ fn handle_solicit(
         status.offer_pd(client_duid);
     }
 
-    let mut reply = v6::Message::new(DhcpV6MessageType::Advertise);
+    let mut reply = v6::Message::new(Dhcpv6MessageType::Advertise);
     reply.set_xid(msg.xid());
     reply.opts_mut().insert(v6::DhcpOption::ClientId(client_duid.to_vec()));
     reply.opts_mut().insert(v6::DhcpOption::ServerId(server_duid.to_vec()));
@@ -247,7 +247,7 @@ fn handle_solicit(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_request_or_renew(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     iana_id: Option<u32>,
@@ -259,7 +259,7 @@ fn handle_request_or_renew(
     dns_servers: &[Ipv6Addr],
 ) -> Dhcpv6Result {
     // Verify ServerId (skip for Rebind per RFC 8415)
-    if msg.msg_type() != DhcpV6MessageType::Rebind && !verify_server_id(msg, server_duid) {
+    if msg.msg_type() != Dhcpv6MessageType::Rebind && !verify_server_id(msg, server_duid) {
         return Dhcpv6Result {
             reply_bytes: None,
             reply_dst: client_addr,
@@ -338,7 +338,7 @@ fn handle_request_or_renew(
     }
 
     // ── Build Reply ──
-    let mut reply = v6::Message::new(DhcpV6MessageType::Reply);
+    let mut reply = v6::Message::new(Dhcpv6MessageType::Reply);
     reply.set_xid(msg.xid());
     reply.opts_mut().insert(v6::DhcpOption::ClientId(client_duid.to_vec()));
     reply.opts_mut().insert(v6::DhcpOption::ServerId(server_duid.to_vec()));
@@ -347,7 +347,7 @@ fn handle_request_or_renew(
         let mut iana = build_iana_options(status, client_duid, id, params, false);
 
         // RFC 8415 §18.4.3: deprecate old addresses on prefix change (Rebind/Renew)
-        if msg.msg_type() == DhcpV6MessageType::Rebind || msg.msg_type() == DhcpV6MessageType::Renew
+        if msg.msg_type() == Dhcpv6MessageType::Rebind || msg.msg_type() == Dhcpv6MessageType::Renew
         {
             let server_addrs = status.get_na_addresses(client_duid);
             if let Some(v6::DhcpOption::IANA(client_iana)) = msg.opts().get(v6::OptionCode::IANA)
@@ -375,7 +375,7 @@ fn handle_request_or_renew(
         let mut iapd = build_iapd_options(status, client_duid, id, params, false);
 
         // RFC 8415 §18.4.3: deprecate old prefixes on prefix change
-        if msg.msg_type() == DhcpV6MessageType::Rebind || msg.msg_type() == DhcpV6MessageType::Renew
+        if msg.msg_type() == Dhcpv6MessageType::Rebind || msg.msg_type() == Dhcpv6MessageType::Renew
         {
             let server_prefix = status.get_pd_prefix(client_duid);
             if let Some(v6::DhcpOption::IAPD(client_iapd)) = msg.opts().get(v6::OptionCode::IAPD)
@@ -430,7 +430,7 @@ fn handle_request_or_renew(
 // ── Release ─────────────────────────────────────────────────────────────────
 
 fn handle_release(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     mac: MacAddr,
@@ -460,7 +460,7 @@ fn handle_release(
         });
     }
 
-    let mut reply = v6::Message::new(DhcpV6MessageType::Reply);
+    let mut reply = v6::Message::new(Dhcpv6MessageType::Reply);
     reply.set_xid(msg.xid());
     reply.opts_mut().insert(v6::DhcpOption::ClientId(client_duid.to_vec()));
     reply.opts_mut().insert(v6::DhcpOption::ServerId(server_duid.to_vec()));
@@ -481,7 +481,7 @@ fn handle_release(
 // ── Decline ─────────────────────────────────────────────────────────────────
 
 fn handle_decline(
-    status: &mut Ipv6ServerStatus,
+    status: &mut Ipv6ServerState,
     client_duid: &[u8],
     mac: MacAddr,
     client_addr: SocketAddr,
@@ -506,7 +506,7 @@ fn handle_decline(
 // ── Confirm ─────────────────────────────────────────────────────────────────
 
 fn handle_confirm(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     mac: MacAddr,
@@ -540,7 +540,7 @@ fn handle_confirm(
         }
     };
 
-    let mut reply = v6::Message::new(DhcpV6MessageType::Reply);
+    let mut reply = v6::Message::new(Dhcpv6MessageType::Reply);
     reply.set_xid(msg.xid());
     reply.opts_mut().insert(v6::DhcpOption::ClientId(client_duid.to_vec()));
     reply.opts_mut().insert(v6::DhcpOption::ServerId(server_duid.to_vec()));
@@ -558,14 +558,14 @@ fn handle_confirm(
 // ── Information-request ─────────────────────────────────────────────────────
 
 fn handle_info_request(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     msg: &v6::Message,
     client_duid: &[u8],
     server_duid: &[u8],
     dns_servers: &[Ipv6Addr],
     client_addr: SocketAddr,
 ) -> Dhcpv6Result {
-    let mut reply = v6::Message::new(DhcpV6MessageType::Reply);
+    let mut reply = v6::Message::new(Dhcpv6MessageType::Reply);
     reply.set_xid(msg.xid());
     reply.opts_mut().insert(v6::DhcpOption::ClientId(client_duid.to_vec()));
     reply.opts_mut().insert(v6::DhcpOption::ServerId(server_duid.to_vec()));
@@ -593,7 +593,7 @@ fn handle_info_request(
 // ── IANA / IAPD builders ────────────────────────────────────────────────────
 
 fn build_iana_options(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     client_duid: &[u8],
     iana_id: u32,
     params: &Ipv6LanReplyParams,
@@ -637,7 +637,7 @@ fn build_iana_options(
 }
 
 fn build_iapd_options(
-    status: &Ipv6ServerStatus,
+    status: &Ipv6ServerState,
     client_duid: &[u8],
     iapd_id: u32,
     params: &Ipv6LanReplyParams,

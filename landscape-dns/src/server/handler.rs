@@ -24,7 +24,7 @@ use landscape_common::utils::time::now_ms;
 use landscape_common::{
     domain::dns::error::DnsServiceError,
     domain::flow::DnsResultSink,
-    system::config::CacheRuntimeConfig,
+    system::config::DnsCacheRuntimeConfig,
     system::metric::dns::{DnsMetricEvent, DnsMetricReporter, DnsOutcome},
 };
 
@@ -39,7 +39,7 @@ pub struct DnsRequestHandler {
 }
 
 pub(crate) struct HandlerDeps {
-    pub runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+    pub runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
     pub flow_id: u32,
     pub metric_reporter: DnsMetricReporter,
     pub local_resolver: Arc<LocalResolver>,

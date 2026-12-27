@@ -4,9 +4,9 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use landscape_common::{
-    domain::dns::rule::DNSRuleConfig,
+    domain::dns::rule::DnsRuleConfig,
     domain::flow::{NoopDnsResultSink, NoopFlowSocketRegistrar},
-    system::config::CacheRuntimeConfig,
+    system::config::DnsCacheRuntimeConfig,
     system::config::LanHostnameRuntimeConfig,
 };
 use landscape_core::{
@@ -19,23 +19,23 @@ use crate::server::{DnsServiceDeps, FlowRuntimeRefreshKind, LandscapeDnsServer};
 use landscape_common::domain::dns::error::DnsServiceError;
 
 struct FakeSource {
-    flow_rules: HashMap<u32, Vec<DNSRuleConfig>>,
+    flow_rules: HashMap<u32, Vec<DnsRuleConfig>>,
 }
 
 #[async_trait]
 impl DnsConfigSource for FakeSource {
-    async fn all_flow_rules(&self) -> Result<HashMap<u32, Vec<DNSRuleConfig>>, DnsServiceError> {
+    async fn all_flow_rules(&self) -> Result<HashMap<u32, Vec<DnsRuleConfig>>, DnsServiceError> {
         Ok(self.flow_rules.clone())
     }
 
-    async fn flow_rules(&self, flow_id: u32) -> Result<Vec<DNSRuleConfig>, DnsServiceError> {
+    async fn flow_rules(&self, flow_id: u32) -> Result<Vec<DnsRuleConfig>, DnsServiceError> {
         Ok(self.flow_rules.get(&flow_id).cloned().unwrap_or_default())
     }
 
     async fn flow_bundle(
         &self,
         _flow_id: u32,
-        rules: Vec<DNSRuleConfig>,
+        rules: Vec<DnsRuleConfig>,
     ) -> Result<FlowConfigBundle, DnsServiceError> {
         Ok(FlowConfigBundle {
             rules,
@@ -62,7 +62,7 @@ async fn test_coordinator(source: Arc<dyn DnsConfigSource>) -> Arc<DnsCoordinato
     let server = LandscapeDnsServer::new(DnsServiceDeps {
         listen_port: 0,
         metric_reporter: Default::default(),
-        cache_runtime: CacheRuntimeConfig::default(),
+        cache_runtime: DnsCacheRuntimeConfig::default(),
         doh: None,
         local_answer_provider: None,
         doh_advertise_provider: None,
@@ -84,7 +84,7 @@ fn apply_cache_config_updates_cache_settings() {
         let coordinator = test_coordinator(source).await;
 
         coordinator
-            .apply_cache_config(CacheRuntimeConfig {
+            .apply_cache_config(DnsCacheRuntimeConfig {
                 cache_capacity: 32,
                 cache_ttl: 90,
                 negative_cache_ttl: 15,

@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 #[derive(Default, Debug)]
 struct ChainDnsServerInitInfo {
-    dns_rules: Vec<landscape_common::domain::dns::rule::DNSRuntimeRule>,
+    dns_rules: Vec<landscape_common::domain::dns::rule::DnsRuleRuntimeConfig>,
     redirect_rules: Vec<landscape_common::domain::dns::redirect::DNSRedirectRuntimeRule>,
 }
 
@@ -23,7 +23,7 @@ struct ChainDnsServerInitInfo {
 impl DnsRequestHandler {
     fn new(
         init: ChainDnsServerInitInfo,
-        runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+        runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
         flow_id: u32,
         metric_reporter: DnsMetricReporter,
         local_resolver: Arc<LocalResolver>,
@@ -52,7 +52,7 @@ impl DnsRequestHandler {
     ) -> (RedirectEngine, ResolveEngine) {
         use crate::resolve::{
             matcher::RuntimeRuleMatcher,
-            rule::{DNSRedirectRuntime, DNSResolveRuntime, RedirectRuleParams, ResolveRuleParams},
+            rule::{DNSRedirectRuntime, DnsResolveRuntime, RedirectRuleParams, ResolveRuleParams},
         };
 
         let redirects = init
@@ -76,7 +76,7 @@ impl DnsRequestHandler {
             .filter_map(|rule| {
                 let order = rule.index;
                 let match_all = rule.source.is_empty();
-                let runtime = DNSResolveRuntime::new(ResolveRuleParams {
+                let runtime = DnsResolveRuntime::new(ResolveRuleParams {
                     rule_id: rule.id,
                     order: rule.index,
                     filter: rule.filter,
@@ -155,7 +155,7 @@ pub(crate) fn redirect_test_handler_with_addrs(
                 block_metadata_queries: true,
             }],
         },
-        Arc::new(ArcSwap::from_pointee(CacheRuntimeConfig {
+        Arc::new(ArcSwap::from_pointee(DnsCacheRuntimeConfig {
             cache_capacity: 16,
             cache_ttl: 60,
             negative_cache_ttl: 5,
@@ -184,7 +184,7 @@ mod tests {
         domain::dns::{
             config::DnsUpstreamConfig,
             redirect::{DNSRedirectRuntimeRule, DnsRedirectAnswerMode},
-            rule::{DNSRuntimeRule, DomainConfig, DomainMatchType, FilterResult},
+            rule::{DnsRuleRuntimeConfig, DomainConfig, DomainMatchType, FilterResult},
         },
         domain::flow::mark::FlowMark,
     };
@@ -241,8 +241,8 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(test);
     }
 
-    fn test_cache_runtime_config(negative_cache_ttl: u32) -> CacheRuntimeConfig {
-        CacheRuntimeConfig {
+    fn test_cache_runtime_config(negative_cache_ttl: u32) -> DnsCacheRuntimeConfig {
+        DnsCacheRuntimeConfig {
             cache_capacity: 16,
             cache_ttl: 60,
             negative_cache_ttl,
@@ -250,12 +250,12 @@ mod tests {
         }
     }
 
-    fn shared_cache_runtime_config(negative_cache_ttl: u32) -> Arc<ArcSwap<CacheRuntimeConfig>> {
+    fn shared_cache_runtime_config(negative_cache_ttl: u32) -> Arc<ArcSwap<DnsCacheRuntimeConfig>> {
         Arc::new(ArcSwap::from_pointee(test_cache_runtime_config(negative_cache_ttl)))
     }
 
     fn make_test_handler(
-        dns_rules: Vec<DNSRuntimeRule>,
+        dns_rules: Vec<DnsRuleRuntimeConfig>,
         redirect_rules: Vec<DNSRedirectRuntimeRule>,
     ) -> DnsRequestHandler {
         DnsRequestHandler::new(
@@ -289,7 +289,7 @@ mod tests {
     fn test_handler_with_local(
         hostname_config: Arc<ArcSwap<LanHostnameRuntimeConfig>>,
         provider: Option<Arc<dyn LocalDnsAnswerProvider>>,
-        dns_rules: Vec<DNSRuntimeRule>,
+        dns_rules: Vec<DnsRuleRuntimeConfig>,
         redirect_rules: Vec<DNSRedirectRuntimeRule>,
     ) -> DnsRequestHandler {
         DnsRequestHandler::new(
@@ -308,9 +308,9 @@ mod tests {
     }
 
     fn test_handler_with_config(
-        runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+        runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
         flow_id: u32,
-        dns_rules: Vec<DNSRuntimeRule>,
+        dns_rules: Vec<DnsRuleRuntimeConfig>,
         redirect_rules: Vec<DNSRedirectRuntimeRule>,
     ) -> DnsRequestHandler {
         DnsRequestHandler::new(
@@ -336,15 +336,15 @@ mod tests {
         Arc::new(ArcSwap::from_pointee(LanHostnameRuntimeConfig::default()))
     }
 
-    fn test_runtime_rule() -> DNSRuntimeRule {
-        DNSRuntimeRule {
+    fn test_runtime_rule() -> DnsRuleRuntimeConfig {
+        DnsRuleRuntimeConfig {
             resolve_mode: DnsUpstreamConfig::default(),
-            ..DNSRuntimeRule::default()
+            ..DnsRuleRuntimeConfig::default()
         }
     }
 
-    fn test_dns_rule(filter: FilterResult, sources: &[&str]) -> DNSRuntimeRule {
-        DNSRuntimeRule {
+    fn test_dns_rule(filter: FilterResult, sources: &[&str]) -> DnsRuleRuntimeConfig {
+        DnsRuleRuntimeConfig {
             filter,
             source: sources
                 .iter()
@@ -454,7 +454,7 @@ mod tests {
                 query_type: RecordType::A,
                 answer,
                 mark: DnsRuntimeMarkInfo { mark: FlowMark::default(), priority: 0, qos: 0 },
-                filter: FilterResult::OnlyIPv6,
+                filter: FilterResult::OnlyIpv6,
                 matched_rule_id: None,
                 matched_rule_order: None,
             })
@@ -547,7 +547,7 @@ mod tests {
     fn check_domain_applies_filter_when_requested() {
         run_async_test(async {
             let handler = make_test_handler(
-                vec![test_dns_rule(FilterResult::OnlyIPv6, &["example.com"])],
+                vec![test_dns_rule(FilterResult::OnlyIpv6, &["example.com"])],
                 vec![],
             );
 
@@ -555,7 +555,7 @@ mod tests {
                 .check_domain(&ParsedDomain::new("example.com.").unwrap(), RecordType::A, true)
                 .await;
 
-            assert_eq!(result.rule_filter, Some(FilterResult::OnlyIPv6));
+            assert_eq!(result.rule_filter, Some(FilterResult::OnlyIpv6));
             assert!(result.query_filtered);
             assert!(result.records.as_ref().is_some_and(Vec::is_empty));
             assert!(result.cache_records.is_none());
@@ -574,7 +574,7 @@ mod tests {
                     vec![sample_a_record("cached-filter.example.", 60, Ipv4Addr::new(1, 1, 1, 1))],
                     ResponseCode::NoError,
                     &DnsRuntimeMarkInfo { mark: FlowMark::default(), priority: 0, qos: 0 },
-                    FilterResult::OnlyIPv6,
+                    FilterResult::OnlyIpv6,
                     None,
                     None,
                 )
@@ -588,7 +588,7 @@ mod tests {
                 )
                 .await;
 
-            assert_eq!(result.rule_filter, Some(FilterResult::OnlyIPv6));
+            assert_eq!(result.rule_filter, Some(FilterResult::OnlyIpv6));
             assert!(result.query_filtered);
             assert!(result.cache_records.as_ref().is_some_and(Vec::is_empty));
         });
@@ -606,7 +606,7 @@ mod tests {
                     vec![sample_a_record("cached-full.example.", 60, Ipv4Addr::new(1, 1, 1, 1))],
                     ResponseCode::NoError,
                     &DnsRuntimeMarkInfo { mark: FlowMark::default(), priority: 0, qos: 0 },
-                    FilterResult::OnlyIPv6,
+                    FilterResult::OnlyIpv6,
                     None,
                     None,
                 )
@@ -620,7 +620,7 @@ mod tests {
                 )
                 .await;
 
-            assert_eq!(result.rule_filter, Some(FilterResult::OnlyIPv6));
+            assert_eq!(result.rule_filter, Some(FilterResult::OnlyIpv6));
             assert!(result.query_filtered);
             assert_eq!(result.cache_records.as_ref().map(Vec::len), Some(1));
         });
@@ -706,7 +706,7 @@ mod tests {
     fn refresh_cache_entry_arpa_with_matching_rule_clears_cache() {
         run_async_test(async {
             let handler = make_test_handler(
-                vec![test_dns_rule(FilterResult::OnlyIPv6, &["8.8.8.8.in-addr.arpa"])],
+                vec![test_dns_rule(FilterResult::OnlyIpv6, &["8.8.8.8.in-addr.arpa"])],
                 vec![],
             );
 
@@ -729,7 +729,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            // The OnlyIPv6 rule filters the A query, so no upstream lookup is
+            // The OnlyIpv6 rule filters the A query, so no upstream lookup is
             // attempted and the result is empty — but the stale entry must be
             // gone so the cache converges with what clients see.
             assert!(result.records.as_ref().is_some_and(Vec::is_empty));
@@ -787,8 +787,8 @@ mod tests {
         use hickory_proto::rr::Name;
         use std::time::Duration;
 
-        fn server_rule(server: &ScriptedDnsServer, native: bool) -> DNSRuntimeRule {
-            DNSRuntimeRule {
+        fn server_rule(server: &ScriptedDnsServer, native: bool) -> DnsRuleRuntimeConfig {
+            DnsRuleRuntimeConfig {
                 resolve_mode: DnsUpstreamConfig {
                     use_experimental_pool: Some(native),
                     ips: vec![Ipv4Addr::LOCALHOST.into()],
@@ -834,10 +834,10 @@ mod tests {
                     (FilterResult::Unfilter, "1 . mandatory=ipv4hint ipv4hint=192.168.1.1"),
                     (FilterResult::Unfilter, "1 . mandatory=ipv6hint ipv6hint=fd00::1"),
                     (
-                        FilterResult::OnlyIPv4,
+                        FilterResult::OnlyIpv4,
                         "1 . mandatory=ipv6hint ipv6hint=2606:4700:4700::1111",
                     ),
-                    (FilterResult::OnlyIPv6, "1 . mandatory=ipv4hint ipv4hint=1.1.1.1"),
+                    (FilterResult::OnlyIpv6, "1 . mandatory=ipv4hint ipv4hint=1.1.1.1"),
                 ] {
                     let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
                     let mut rule = server_rule(&server, true);
@@ -1052,8 +1052,8 @@ mod tests {
                 return;
             }
             let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
-            let rule = DNSRuntimeRule {
-                filter: FilterResult::OnlyIPv6,
+            let rule = DnsRuleRuntimeConfig {
+                filter: FilterResult::OnlyIpv6,
                 ..server_rule(&server, true)
             };
             let handler = make_test_handler(vec![rule], vec![]);
@@ -1133,7 +1133,7 @@ mod tests {
             let server = ScriptedDnsServer::spawn(Ipv4Addr::LOCALHOST.into()).await;
             let release = Arc::new(tokio::sync::Notify::new());
             server.push_udp(ScriptedAction::AnswerOn(release.clone()));
-            let rule = DNSRuntimeRule {
+            let rule = DnsRuleRuntimeConfig {
                 mark: FlowMark::from(0x0100),
                 ..server_rule(&server, true)
             };
@@ -1167,8 +1167,8 @@ mod tests {
 
         const OLD_ADDR: Ipv4Addr = Ipv4Addr::new(9, 9, 9, 9);
 
-        fn optimistic_config() -> Arc<ArcSwap<CacheRuntimeConfig>> {
-            Arc::new(ArcSwap::from_pointee(CacheRuntimeConfig {
+        fn optimistic_config() -> Arc<ArcSwap<DnsCacheRuntimeConfig>> {
+            Arc::new(ArcSwap::from_pointee(DnsCacheRuntimeConfig {
                 optimistic: true,
                 optimistic_max_stale: 3600,
                 optimistic_answer_ttl: 7,
@@ -1179,7 +1179,7 @@ mod tests {
         /// Caches `OLD_ADDR` with a 60s TTL, `expired_for` past its expiry.
         async fn cache_expired(
             handler: &DnsRequestHandler,
-            rule: &DNSRuntimeRule,
+            rule: &DnsRuleRuntimeConfig,
             code: ResponseCode,
             expired_for: Duration,
         ) {
@@ -1322,11 +1322,11 @@ mod tests {
 
         #[tokio::test]
         async fn stale_entries_keep_their_marks_until_the_config_rules_them_out() {
-            let rule = DNSRuntimeRule {
+            let rule = DnsRuleRuntimeConfig {
                 mark: FlowMark::from(0x0100),
                 ..test_runtime_rule()
             };
-            let shorter = CacheRuntimeConfig {
+            let shorter = DnsCacheRuntimeConfig {
                 optimistic_max_stale: 30,
                 ..(**optimistic_config().load()).clone()
             };
@@ -1351,7 +1351,7 @@ mod tests {
         async fn rule_reload_keeps_stale_entries_only_for_the_same_upstream() {
             let pool = Arc::new(ResolvePool::default());
             let rule = test_runtime_rule();
-            let engines = |rule: &DNSRuntimeRule| {
+            let engines = |rule: &DnsRuleRuntimeConfig| {
                 let init = ChainDnsServerInitInfo {
                     dns_rules: vec![rule.clone()],
                     ..Default::default()
@@ -1667,7 +1667,7 @@ mod tests {
         let init = |rules| ChainDnsServerInitInfo { dns_rules: rules, ..Default::default() };
         let mut rules = vec![];
         for (id, name) in [(1, "a.example"), (2, "b.example")] {
-            rules.push(DNSRuntimeRule {
+            rules.push(DnsRuleRuntimeConfig {
                 id: Uuid::from_u128(id),
                 index: 10,
                 enable: true,
@@ -1732,7 +1732,7 @@ mod tests {
     async fn duplicate_index_reload_refreshes_marks_and_discards_a_displaced_winner() {
         use crate::server::EngineBuilder;
         use landscape_common::domain::{
-            dns::rule::{DNSRuleConfig, RuleSource},
+            dns::rule::{DnsRuleConfig, RuleSource},
             flow::{FlowMarkInfo, QosClass, mark::FlowMarkAction},
         };
         use landscape_core::geo_cache::{
@@ -1742,7 +1742,7 @@ mod tests {
         let repo = SiteCacheRepository::new(GeoCacheDatabase::site_mem().await);
         let builder = EngineBuilder::new(Arc::new(SiteMatcherRegistry::new(repo)));
         let upstream = DnsUpstreamConfig::default();
-        let rule = |id, name: &str, action, filter, qos| DNSRuleConfig {
+        let rule = |id, name: &str, action, filter, qos| DnsRuleConfig {
             id: Uuid::from_u128(id),
             name: name.to_owned(),
             index: 10000,
@@ -1759,7 +1759,7 @@ mod tests {
             update_at: 0.0,
         };
         let mut a =
-            rule(1, "a.example", FlowMarkAction::Direct, FilterResult::OnlyIPv4, QosClass::Voice);
+            rule(1, "a.example", FlowMarkAction::Direct, FilterResult::OnlyIpv4, QosClass::Voice);
         let b = rule(2, "b.example", FlowMarkAction::Drop, FilterResult::Unfilter, QosClass::Bulk);
         let build = |rules| builder.build_flow(1, rules, vec![], vec![], vec![upstream.clone()]);
         let (redirect, resolve, _) = build(vec![a.clone(), b.clone()]).await;
@@ -1820,14 +1820,14 @@ mod tests {
         use landscape_common::domain::flow::mark::FlowMarkAction;
 
         for (conditional_id, catch_all_id) in [(1, 2), (2, 1)] {
-            let conditional = DNSRuntimeRule {
+            let conditional = DnsRuleRuntimeConfig {
                 id: Uuid::from_u128(conditional_id),
                 index: 10000,
                 enable: true,
                 mark: FlowMark::new(FlowMarkAction::Direct, 0, false),
-                ..test_dns_rule(FilterResult::OnlyIPv4, &["a.example"])
+                ..test_dns_rule(FilterResult::OnlyIpv4, &["a.example"])
             };
-            let catch_all = DNSRuntimeRule {
+            let catch_all = DnsRuleRuntimeConfig {
                 id: Uuid::from_u128(catch_all_id),
                 index: 10000,
                 enable: true,
@@ -1863,7 +1863,7 @@ mod tests {
     #[tokio::test]
     async fn higher_priority_rule_takes_effect_on_a_previously_cached_name() {
         let pool = Arc::new(ResolvePool::default());
-        let rule = DNSRuntimeRule { index: 100, ..test_runtime_rule() };
+        let rule = DnsRuleRuntimeConfig { index: 100, ..test_runtime_rule() };
         let name = "cached.example.";
         let init = |rules| ChainDnsServerInitInfo { dns_rules: rules, ..Default::default() };
         let handler =
@@ -1882,10 +1882,10 @@ mod tests {
             .await;
         let domain = ParsedDomain::new(name).unwrap();
         assert_eq!(handler.resolve_query(&domain, RecordType::A).await.outcome, DnsOutcome::Hit);
-        let higher = DNSRuntimeRule {
+        let higher = DnsRuleRuntimeConfig {
             id: Uuid::new_v4(),
             index: 1,
-            filter: FilterResult::OnlyIPv6,
+            filter: FilterResult::OnlyIpv6,
             ..rule.clone()
         };
         let (_, next) = DnsRequestHandler::test_engines_with_pool(init(vec![higher, rule]), &pool);
@@ -1907,7 +1907,7 @@ mod tests {
     #[tokio::test]
     async fn cache_rebuild_shares_unchanged_items_and_reload_caps_original_age() {
         let pool = Arc::new(ResolvePool::default());
-        let rule = DNSRuntimeRule { index: 10, ..test_runtime_rule() };
+        let rule = DnsRuleRuntimeConfig { index: 10, ..test_runtime_rule() };
         let init = || ChainDnsServerInitInfo {
             dns_rules: vec![rule.clone()],
             ..Default::default()
@@ -2028,8 +2028,10 @@ mod tests {
         item.insert_time -= std::time::Duration::from_secs(30);
         old.cache.insert_raw(key.clone(), Arc::new(item)).await;
         assert!(old.cache.get(&key).await.is_some());
-        config
-            .store(Arc::new(CacheRuntimeConfig { cache_ttl: 10, ..test_cache_runtime_config(5) }));
+        config.store(Arc::new(DnsCacheRuntimeConfig {
+            cache_ttl: 10,
+            ..test_cache_runtime_config(5)
+        }));
         handler.renew_runtime_config(true).await;
         assert!(handler.snapshot.load_full().cache.get(&key).await.is_none());
     }
@@ -2037,7 +2039,7 @@ mod tests {
     #[tokio::test]
     async fn rebuilding_marks_skips_expired_entries_before_and_after_migration() {
         let pool = Arc::new(ResolvePool::default());
-        let rule = DNSRuntimeRule {
+        let rule = DnsRuleRuntimeConfig {
             mark: FlowMark::from(0x0100),
             ..test_runtime_rule()
         };
@@ -2154,7 +2156,7 @@ mod tests {
 
             let old_runtime = handler.snapshot.load_full();
 
-            runtime_config.store(Arc::new(CacheRuntimeConfig {
+            runtime_config.store(Arc::new(DnsCacheRuntimeConfig {
                 cache_capacity: 16,
                 cache_ttl: 120,
                 negative_cache_ttl: 22,

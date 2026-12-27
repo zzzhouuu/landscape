@@ -5,29 +5,29 @@ use arc_swap::ArcSwap;
 use landscape_common::LANDSCAPE_DEFAULE_DHCP_V4_CLIENT_PORT;
 use landscape_common::cli::web::LAND_HOSTNAME;
 use landscape_common::domain::wan::link::{
-    LinkStateHandle, RuntimeWanLinkConfig, SessionIface, V4Runtime, WanLinkV4Model, WanV4Lease,
-    swap_if_changed,
+    WanIpv4Lease, WanIpv4Status, WanLinkIpv4Model, WanLinkRuntimeConfig, WanLinkStateHandle,
+    WanSessionIface, swap_if_changed,
 };
 use landscape_common::route::{LanRouteInfo, LanRouteMode, RouteTargetInfo, WanRouteTarget};
 use landscape_common::service::{ServiceHandle, ServiceStatus};
 use landscape_ebpf::chain::wan_link::WanLinkDataplane;
 
 use crate::sys_service::route::IpRouteService;
-use landscape_common::domain::wan::link::SessionAccess;
+use landscape_common::domain::wan::link::WanSessionAccess;
 
 pub(super) async fn run(
-    iface: SessionIface,
-    runtime: RuntimeWanLinkConfig,
+    iface: WanSessionIface,
+    runtime: WanLinkRuntimeConfig,
     status: ServiceHandle,
     routes: IpRouteService,
     dataplane: Arc<WanLinkDataplane>,
-    state: LinkStateHandle,
-    v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    state: WanLinkStateHandle,
+    v4_runtime: Arc<ArcSwap<WanIpv4Status>>,
 ) {
     let link = runtime.id;
     let chain = runtime.link_chain_id;
     match runtime.v4.model {
-        WanLinkV4Model::Static {
+        WanLinkIpv4Model::Static {
             ipv4, ipv4_mask, default_router, default_router_ip, ..
         } => {
             run_static_v4(
@@ -46,7 +46,7 @@ pub(super) async fn run(
             )
             .await
         }
-        WanLinkV4Model::DhcpClient { hostname, default_router, .. } => {
+        WanLinkIpv4Model::DhcpClient { hostname, default_router, .. } => {
             run_dhcp_v4(
                 iface,
                 link,
@@ -61,7 +61,7 @@ pub(super) async fn run(
             )
             .await
         }
-        WanLinkV4Model::Ipcp { default_router } => {
+        WanLinkIpv4Model::Ipcp { default_router } => {
             let Some(ipcp) = iface.ipcp else {
                 status.just_change_status(ServiceStatus::Failed);
                 return;
@@ -78,7 +78,7 @@ pub(super) async fn run(
             }
             routes.insert_ipv4_wan_reachable(link, reachable).await;
             routes.insert_ipv4_link_route(link, WanRouteTarget::link(chain, info)).await;
-            state.set_v4_lease(Some(WanV4Lease::new(index, ipcp.local)));
+            state.set_v4_lease(Some(WanIpv4Lease::new(index, ipcp.local)));
             status.just_change_status(ServiceStatus::Running);
             status.stop_token().cancelled().await;
             state.set_v4_lease(None);
@@ -87,13 +87,13 @@ pub(super) async fn run(
             dataplane.unbind_wan_ipv4();
             status.just_change_status(ServiceStatus::Stop);
         }
-        WanLinkV4Model::Nothing => status.just_change_status(ServiceStatus::Disabled),
+        WanLinkIpv4Model::Nothing => status.just_change_status(ServiceStatus::Disabled),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_static_v4(
-    iface: SessionIface,
+    iface: WanSessionIface,
     link_id: uuid::Uuid,
     chain_id: u16,
     ipv4: Option<Ipv4Addr>,
@@ -103,12 +103,12 @@ async fn run_static_v4(
     service_status: ServiceHandle,
     route_service: IpRouteService,
     chain_dataplane: Arc<WanLinkDataplane>,
-    session: Option<LinkStateHandle>,
-    v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    session: Option<WanLinkStateHandle>,
+    v4_runtime: Arc<ArcSwap<WanIpv4Status>>,
 ) {
     let (Some(ipv4), Some(ipv4_mask)) = (ipv4, ipv4_mask) else {
         tracing::warn!("static v4 model without ipv4/ipv4_mask");
-        swap_if_changed(&v4_runtime, V4Runtime::Stopped);
+        swap_if_changed(&v4_runtime, WanIpv4Status::Stopped);
         service_status.just_change_status(ServiceStatus::Failed);
         return;
     };
@@ -136,7 +136,7 @@ async fn run_static_v4(
             false
         });
     if !installed {
-        swap_if_changed(&v4_runtime, V4Runtime::Stopped);
+        swap_if_changed(&v4_runtime, WanIpv4Status::Stopped);
         service_status.just_change_status(ServiceStatus::Failed);
         return;
     }
@@ -183,10 +183,10 @@ async fn run_static_v4(
     }
 
     if let Some(session) = session.as_ref() {
-        session.set_v4_lease(Some(WanV4Lease::new(iface.ifindex, ipv4)));
+        session.set_v4_lease(Some(WanIpv4Lease::new(iface.ifindex, ipv4)));
     }
 
-    swap_if_changed(&v4_runtime, V4Runtime::Static { ip: ipv4 });
+    swap_if_changed(&v4_runtime, WanIpv4Status::Static { ip: ipv4 });
     service_status.just_change_status(ServiceStatus::Running);
     service_status.stop_token().cancelled().await;
 
@@ -201,13 +201,13 @@ async fn run_static_v4(
     route_service.remove_ipv4_link_route(link_id).await;
     route_service.remove_ipv4_wan_reachable(link_id).await;
     chain_dataplane.unbind_wan_ipv4();
-    swap_if_changed(&v4_runtime, V4Runtime::Stopped);
+    swap_if_changed(&v4_runtime, WanIpv4Status::Stopped);
     service_status.just_change_status(ServiceStatus::Stop);
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_dhcp_v4(
-    iface: SessionIface,
+    iface: WanSessionIface,
     link_id: uuid::Uuid,
     chain_id: u16,
     hostname: Option<String>,
@@ -215,12 +215,12 @@ async fn run_dhcp_v4(
     service_status: ServiceHandle,
     route_service: IpRouteService,
     chain_dataplane: Arc<WanLinkDataplane>,
-    session: Option<LinkStateHandle>,
-    v4_runtime: Arc<ArcSwap<V4Runtime>>,
+    session: Option<WanLinkStateHandle>,
+    v4_runtime: Arc<ArcSwap<WanIpv4Status>>,
 ) {
     if let Some(mac_addr) = iface.mac {
         let hostname = hostname.filter(|h| !h.is_empty()).unwrap_or_else(|| LAND_HOSTNAME.clone());
-        let config = crate::wan_service::dhcpv4_client::DhcpV4ClientServiceRuntimeConfig {
+        let config = crate::wan_service::dhcpv4_client::Dhcpv4ClientServiceRuntimeConfig {
             link_id,
             chain_id,
             ifindex: iface.ifindex,
@@ -230,7 +230,7 @@ async fn run_dhcp_v4(
             hostname,
             default_router,
         };
-        let services = crate::wan_service::dhcpv4_client::DhcpV4ClientServices {
+        let services = crate::wan_service::dhcpv4_client::Dhcpv4ClientServices {
             route_service,
             chain_dataplane,
             session,
@@ -238,20 +238,20 @@ async fn run_dhcp_v4(
         };
         crate::wan_service::dhcpv4_client::run(config, services, service_status).await;
     } else {
-        swap_if_changed(&v4_runtime, V4Runtime::Stopped);
+        swap_if_changed(&v4_runtime, WanIpv4Status::Stopped);
         service_status.just_change_status(ServiceStatus::Failed);
     }
 }
 
 fn ipcp_routes(
-    iface: &SessionIface,
+    iface: &WanSessionIface,
     default_router: bool,
 ) -> Option<(RouteTargetInfo, LanRouteInfo)> {
     let ipcp = iface.ipcp?;
     let index = iface.ifindex;
     let name = &iface.iface_name;
     let info = match iface.access {
-        SessionAccess::NativePppoe => RouteTargetInfo::new_gateway_v4(
+        WanSessionAccess::NativePppoe => RouteTargetInfo::new_gateway_v4(
             index,
             name,
             Some(iface.mac?),
@@ -260,10 +260,10 @@ fn ipcp_routes(
             default_router,
         )
         .with_mtu(iface.mtu),
-        SessionAccess::Pppd => {
+        WanSessionAccess::Pppd => {
             RouteTargetInfo::new_p2p_v4(index, name, ipcp.local, ipcp.peer, default_router)
         }
-        SessionAccess::Ethernet => return None,
+        WanSessionAccess::Ethernet => return None,
     };
     Some((
         info,
@@ -285,23 +285,23 @@ mod tests {
 
     #[test]
     fn ipcp_route_requires_a_negotiated_pair() {
-        assert!(ipcp_routes(&SessionIface::new(7, "ppp0", None), true).is_none());
+        assert!(ipcp_routes(&WanSessionIface::new(7, "ppp0", None), true).is_none());
     }
 
     #[test]
     fn ipcp_routes_keep_the_session_next_hop_and_family_preference() {
         let local = Ipv4Addr::new(10, 0, 0, 2);
         let peer = Ipv4Addr::new(10, 0, 0, 1);
-        for access in [SessionAccess::Pppd, SessionAccess::NativePppoe] {
-            let mac =
-                (access == SessionAccess::NativePppoe).then(landscape_common::net::MacAddr::dummy);
-            let iface = SessionIface::new(7, "wan", mac).with_ppp(access, local, peer);
+        for access in [WanSessionAccess::Pppd, WanSessionAccess::NativePppoe] {
+            let mac = (access == WanSessionAccess::NativePppoe)
+                .then(landscape_common::net::MacAddr::dummy);
+            let iface = WanSessionIface::new(7, "wan", mac).with_ppp(access, local, peer);
             for default in [false, true] {
                 let (info, reachable) = ipcp_routes(&iface, default).unwrap();
                 assert_eq!(info.ifindex, 7);
                 assert_eq!(info.weight, 1);
                 assert_eq!(info.default_route, default);
-                assert_eq!(info.dev_only_nexthop, access == SessionAccess::Pppd);
+                assert_eq!(info.dev_only_nexthop, access == WanSessionAccess::Pppd);
                 assert_eq!(info.iface_ip, IpAddr::V4(local));
                 assert_eq!(info.gateway_ip, IpAddr::V4(peer));
                 assert_eq!(reachable.prefix, 32);

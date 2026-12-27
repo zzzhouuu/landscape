@@ -7,7 +7,7 @@ use std::{
 use landscape_common::{
     domain::device::EnrolledDevice,
     domain::lan::ipv6::{
-        DEFAULT_IA_NA_POOL_SPAN, DHCPv6IANAConfig, DHCPv6IAPDConfig, LanPrefixGroupConfig,
+        DEFAULT_IA_NA_POOL_SPAN, Dhcpv6IANAConfig, Dhcpv6IAPDConfig, LanPrefixGroupConfig,
         PrefixParentSource, checked_allocate_subnet,
     },
     domain::wan::ipv6_pd::pd_expectation_fits_snapshot,
@@ -359,12 +359,12 @@ impl DnsServers {
     }
 }
 
-// ── Ipv6ServerStatus ───────────────────────────────────────────────────────
+// ── Ipv6ServerState ───────────────────────────────────────────────────────
 
-pub struct Ipv6ServerStatus {
+pub struct Ipv6ServerState {
     // ── Config ──
-    na_config: Option<DHCPv6IANAConfig>,
-    pd_config: Option<DHCPv6IAPDConfig>,
+    na_config: Option<Dhcpv6IANAConfig>,
+    pd_config: Option<Dhcpv6IAPDConfig>,
 
     // ── Prefix state ──
     prefix_state: PrefixState,
@@ -406,12 +406,12 @@ pub struct Ipv6ServerStatus {
     pub valid_lifetime: u32,
 }
 
-impl Ipv6ServerStatus {
+impl Ipv6ServerState {
     // ── construction ───────────────────────────────────────────────────────
 
     pub fn new(
-        na_config: Option<DHCPv6IANAConfig>,
-        pd_config: Option<DHCPv6IAPDConfig>,
+        na_config: Option<Dhcpv6IANAConfig>,
+        pd_config: Option<Dhcpv6IAPDConfig>,
         devices: Vec<EnrolledDevice>,
         reconf_tx: mpsc::UnboundedSender<MacAddr>,
     ) -> Self {
@@ -424,7 +424,7 @@ impl Ipv6ServerStatus {
 
         let (prefix_notify_tx, _) = watch::channel(());
 
-        let mut status = Ipv6ServerStatus {
+        let mut status = Ipv6ServerState {
             na_config,
             pd_config,
             prefix_state: PrefixState::new(),

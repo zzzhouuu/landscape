@@ -1,7 +1,7 @@
 use std::net::Ipv6Addr;
 
 use landscape_common::{
-    domain::lan::ipv6::DHCPv6IANAConfig,
+    domain::lan::ipv6::Dhcpv6IANAConfig,
     domain::lan::ipv6::{LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig},
     net::MacAddr,
 };
@@ -11,8 +11,8 @@ use super::*;
 
 const NA_TEST_MAC: MacAddr = MacAddr(0x00, 0x11, 0x22, 0x33, 0x44, 0x55);
 
-fn make_na_status() -> Ipv6ServerStatus {
-    let na_config = DHCPv6IANAConfig {
+fn make_na_status() -> Ipv6ServerState {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x1FF),
@@ -20,11 +20,11 @@ fn make_na_status() -> Ipv6ServerStatus {
         valid_lifetime: 7200,
     };
 
-    Ipv6ServerStatus::new(Some(na_config), None, vec![], mpsc::unbounded_channel().0)
+    Ipv6ServerState::new(Some(na_config), None, vec![], mpsc::unbounded_channel().0)
 }
 
-fn make_status_with_prefixes() -> Ipv6ServerStatus {
-    let na_config = DHCPv6IANAConfig {
+fn make_status_with_prefixes() -> Ipv6ServerState {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x1FF),
@@ -33,7 +33,7 @@ fn make_status_with_prefixes() -> Ipv6ServerStatus {
     };
 
     let mut status =
-        Ipv6ServerStatus::new(Some(na_config), None, vec![], mpsc::unbounded_channel().0);
+        Ipv6ServerState::new(Some(na_config), None, vec![], mpsc::unbounded_channel().0);
 
     let groups = vec![LanPrefixGroupConfig {
         group_id: "default".into(),
@@ -73,7 +73,7 @@ fn offer_na_allocates_addresses() {
 
 #[test]
 fn offer_na_without_config_does_not_create_dynamic_lease() {
-    let mut status = Ipv6ServerStatus::new(None, None, vec![], mpsc::unbounded_channel().0);
+    let mut status = Ipv6ServerState::new(None, None, vec![], mpsc::unbounded_channel().0);
     let duid = b"unconfigured-client";
 
     assert!(status.offer_na(duid, NA_TEST_MAC, None).is_none());
@@ -137,7 +137,7 @@ fn get_na_addresses_for_unknown_duid_returns_empty() {
 
 #[test]
 fn offer_na_exhausts_pool() {
-    let na_config = DHCPv6IANAConfig {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x102),
@@ -145,7 +145,7 @@ fn offer_na_exhausts_pool() {
         valid_lifetime: 7200,
     };
     let mut status =
-        Ipv6ServerStatus::new(Some(na_config), None, vec![], mpsc::unbounded_channel().0);
+        Ipv6ServerState::new(Some(na_config), None, vec![], mpsc::unbounded_channel().0);
     let groups = vec![LanPrefixGroupConfig {
         group_id: "default".into(),
         parent: PrefixParentSource::Static {
@@ -283,7 +283,7 @@ fn remove_mac_binding_returns_changes() {
 
 #[test]
 fn remove_mac_binding_without_na_config_releases_lease() {
-    let mut status = Ipv6ServerStatus::new(None, None, vec![], mpsc::unbounded_channel().0);
+    let mut status = Ipv6ServerState::new(None, None, vec![], mpsc::unbounded_channel().0);
     let mac = MacAddr::from([0x11, 0x22, 0x33, 0x44, 0x55, 0x77]);
     let duid = b"static-client-without-na";
     let suffix = 0x1_0000;
@@ -299,7 +299,7 @@ fn remove_mac_binding_without_na_config_releases_lease() {
 
 #[test]
 fn evicted_lease_without_na_config_is_not_dynamically_reassigned() {
-    let mut status = Ipv6ServerStatus::new(None, None, vec![], mpsc::unbounded_channel().0);
+    let mut status = Ipv6ServerState::new(None, None, vec![], mpsc::unbounded_channel().0);
     let old_mac = MacAddr::from([0x11, 0x22, 0x33, 0x44, 0x55, 0x88]);
     let new_mac = MacAddr::from([0x11, 0x22, 0x33, 0x44, 0x55, 0x99]);
     let duid = b"evicted-client-without-na";

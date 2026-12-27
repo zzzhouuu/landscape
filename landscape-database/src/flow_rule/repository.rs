@@ -4,15 +4,15 @@ use landscape_common::database::error::DbError;
 use landscape_common::database::store::ConfigStore;
 use landscape_common::domain::flow::config::FlowConfig;
 use landscape_common::domain::flow::{
-    FlowEntryMatchMode, FlowEntryRule, FlowRuleConfigError, FlowTarget, ResolvedFlowEntryMatchMode,
-    ResolvedFlowEntryRule, RuntimeFlowConfig,
+    FlowEntryMatchMode, FlowEntryRule, FlowRuleConfigError, FlowRuntimeConfig, FlowTarget,
+    ResolvedFlowEntryMatchMode, ResolvedFlowEntryRule,
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter,
 };
 
 use crate::DBId;
-use crate::dns_rule::entity::{DNSRuleConfigColumn, DNSRuleConfigEntity};
+use crate::dns_rule::entity::{DnsRuleConfigColumn, DnsRuleConfigEntity};
 use crate::dst_ip_rule::entity::{DstIpRuleConfigColumn, DstIpRuleConfigEntity};
 use crate::enrolled_device::repository::find_devices_by_ids;
 use crate::repository::TryFromModel;
@@ -30,7 +30,7 @@ impl FlowConfigRepository {
         Self { db }
     }
 
-    pub async fn list_runtime_configs(&self) -> Result<Vec<RuntimeFlowConfig>, DbError> {
+    pub async fn list_runtime_configs(&self) -> Result<Vec<FlowRuntimeConfig>, DbError> {
         let configs = self.list().await?;
         let devices = load_devices_for_configs(&self.db, &configs).await?;
         let mut result = Vec::new();
@@ -42,7 +42,7 @@ impl FlowConfigRepository {
                 .filter_map(|rule| resolve_flow_entry_rule(rule, &devices))
                 .collect();
 
-            result.push(RuntimeFlowConfig { flow_id: config.flow_id, flow_match_rules });
+            result.push(FlowRuntimeConfig { flow_id: config.flow_id, flow_match_rules });
         }
 
         Ok(result)
@@ -380,8 +380,8 @@ impl RepoValidator<FlowConfig> for FlowConfigRepository {
         txn: &DatabaseTransaction,
         old: &FlowConfig,
     ) -> Result<(), DbError> {
-        DNSRuleConfigEntity::delete_many()
-            .filter(DNSRuleConfigColumn::FlowId.eq(old.flow_id))
+        DnsRuleConfigEntity::delete_many()
+            .filter(DnsRuleConfigColumn::FlowId.eq(old.flow_id))
             .exec(txn)
             .await
             .map_err(DbError::database)?;
@@ -518,7 +518,7 @@ mod cascade_delete_tests {
     use landscape_common::database::error::DbError;
     use landscape_common::database::store::InternalConfigStore;
     use landscape_common::database::store::{ConfigFlowStore, ConfigStore};
-    use landscape_common::domain::dns::rule::{DNSRuleConfig, FilterResult};
+    use landscape_common::domain::dns::rule::{DnsRuleConfig, FilterResult};
     use landscape_common::domain::flow::config::FlowConfig;
     use landscape_common::domain::flow::ip_mark::WanIpRuleConfig;
     use sea_orm::prelude::Uuid;
@@ -539,8 +539,8 @@ mod cascade_delete_tests {
         }
     }
 
-    fn dns_rule(id: Uuid, flow_id: FlowId) -> DNSRuleConfig {
-        DNSRuleConfig {
+    fn dns_rule(id: Uuid, flow_id: FlowId) -> DnsRuleConfig {
+        DnsRuleConfig {
             id,
             name: format!("dns-{flow_id}"),
             index: 0,

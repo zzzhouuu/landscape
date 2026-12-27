@@ -149,25 +149,25 @@ impl Modify for SecurityAddon {
         landscape_common::system::container::ContainerImageTaskItem,
         landscape_common::system::container::ContainerImageEvent,
         landscape_common::system::pty::LandscapePtySize,
-        landscape_common::system::pty::LandscapePtyConfig,
+        landscape_common::system::pty::PtyConfig,
         landscape_common::system::pty::PtyInMessage,
         landscape_common::system::pty::PtyOutMessage,
         // UI Config
-        landscape_common::system::config::LandscapeThemeStyleConfig,
+        landscape_common::system::config::ThemeStyleConfig,
         landscape_common::system::ui::dashboard::DashboardProfile,
         // System capabilities
         landscape_common::system::capability::Capability,
         // Route status view
         landscape_common::route::RouteStatusView,
         landscape_common::route::WanRouteEntry,
-        landscape_common::domain::wan::link::WanLinkHealthState,
+        landscape_common::domain::wan::link::WanLinkHealthStatus,
         landscape_common::route::Ipv4LanRouteEntry,
         landscape_common::route::Ipv6LanRouteEntry,
         landscape_common::route::RouteOwner,
         landscape_common::route::RouteTargetInfo,
         landscape_common::route::LanRouteInfo,
         landscape_common::route::LanRouteMode,
-        landscape_common::route::LanIPv6RouteKey,
+        landscape_common::route::LanIpv6RouteKey,
     ))
 )]
 pub struct ApiDoc;

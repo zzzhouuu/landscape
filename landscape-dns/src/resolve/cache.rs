@@ -16,12 +16,12 @@ use uuid::Uuid;
 use landscape_common::{
     domain::dns::rule::FilterResult,
     domain::flow::{DnsResultSink, DnsRuntimeMarkInfo, FlowMarkInfo},
-    system::config::CacheRuntimeConfig,
+    system::config::DnsCacheRuntimeConfig,
 };
 
 use crate::domain::ParsedDomain;
 
-use super::{answer::DnsAnswer, rule::DNSResolveRuntime};
+use super::{answer::DnsAnswer, rule::DnsResolveRuntime};
 
 /// Upper bound on background refreshes per cache. Beyond it a stale answer is
 /// still served and a later query retries the refresh.
@@ -147,8 +147,8 @@ struct CacheExpiry {
     max_stale: Option<Duration>,
 }
 
-impl From<&CacheRuntimeConfig> for CacheExpiry {
-    fn from(config: &CacheRuntimeConfig) -> Self {
+impl From<&DnsCacheRuntimeConfig> for CacheExpiry {
+    fn from(config: &DnsCacheRuntimeConfig) -> Self {
         Self {
             max_age: Duration::from_secs(config.cache_ttl.into()),
             max_stale: config
@@ -215,7 +215,7 @@ pub(crate) struct CacheHandle {
     cache: DNSCache,
     expiry: CacheExpiry,
     refreshing: Arc<DashSet<CacheKey>>,
-    runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+    runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
     flow_id: u32,
     sink: Arc<dyn DnsResultSink>,
     // Retiring this snapshot waits for any synchronous datapath updates in progress.
@@ -234,7 +234,7 @@ impl std::fmt::Debug for CacheHandle {
 
 impl CacheHandle {
     pub fn new(
-        runtime_config: Arc<ArcSwap<CacheRuntimeConfig>>,
+        runtime_config: Arc<ArcSwap<DnsCacheRuntimeConfig>>,
         flow_id: u32,
         sink: Arc<dyn DnsResultSink>,
     ) -> Self {
@@ -255,7 +255,7 @@ impl CacheHandle {
     }
 
     /// Whether a config change affects settings fixed when a cache is built.
-    pub fn needs_rebuild(old: &CacheRuntimeConfig, new: &CacheRuntimeConfig) -> bool {
+    pub fn needs_rebuild(old: &DnsCacheRuntimeConfig, new: &DnsCacheRuntimeConfig) -> bool {
         old.cache_capacity != new.cache_capacity || CacheExpiry::from(old) != CacheExpiry::from(new)
     }
 
@@ -405,7 +405,7 @@ impl CacheHandle {
     }
 
     pub fn resolver_cache_entry(
-        resolver: &DNSResolveRuntime,
+        resolver: &DnsResolveRuntime,
         domain_key: &Arc<str>,
         query_type: RecordType,
         answer: DnsAnswer,

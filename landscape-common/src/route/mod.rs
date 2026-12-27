@@ -306,7 +306,7 @@ impl LanRouteInfo {
 
 #[derive(Eq, Hash, PartialEq, Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct LanIPv6RouteKey {
+pub struct LanIpv6RouteKey {
     pub iface_name: String,
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub subnet: Ipv6Addr,
@@ -321,7 +321,7 @@ pub struct WanRouteEntry {
     /// Health-check verdict of the owning link; `None` for netns owners
     /// or links without a running health check.
     #[serde(default)]
-    pub health: Option<crate::domain::wan::link::WanLinkHealthState>,
+    pub health: Option<crate::domain::wan::link::WanLinkHealthStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,7 +334,7 @@ pub struct Ipv4LanRouteEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Ipv6LanRouteEntry {
-    pub key: LanIPv6RouteKey,
+    pub key: LanIpv6RouteKey,
     pub info: LanRouteInfo,
 }
 

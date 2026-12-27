@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use landscape_common::domain::lan::ipv6::{
-    DHCPv6IANAConfig, LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig,
+    Dhcpv6IANAConfig, LanPrefixGroupConfig, NaPrefixConfig, PrefixParentSource, RaPrefixConfig,
 };
 use landscape_common::net::MacAddr;
 use landscape_common::net_proto::udp::dhcp::v6::{
@@ -12,7 +12,7 @@ use landscape_common::net_proto::udp::dhcp::{Decodable, Decoder, Encodable, Enco
 use landscape_core::pd_prefix::IAPrefixMap;
 
 use super::dhcpv6::{Dhcpv6Result, process_dhcpv6_msg};
-use super::{Ipv6LanReplyParams, Ipv6ServerStatus, compute_subnets, mpsc};
+use super::{Ipv6LanReplyParams, Ipv6ServerState, compute_subnets, mpsc};
 use crate::lan_service::lan_ipv6_service::MacLinkMapCache;
 
 const CLIENT_MAC: MacAddr = MacAddr(0x00, 0x11, 0x22, 0x33, 0x44, 0x55);
@@ -26,8 +26,8 @@ fn client_duid() -> Vec<u8> {
     duid
 }
 
-fn make_status() -> Ipv6ServerStatus {
-    let na_config = DHCPv6IANAConfig {
+fn make_status() -> Ipv6ServerState {
+    let na_config = Dhcpv6IANAConfig {
         max_prefix_len: 64,
         pool_start: 0x100,
         pool_end: Some(0x1FF),
@@ -36,7 +36,7 @@ fn make_status() -> Ipv6ServerStatus {
     };
 
     let mut status =
-        Ipv6ServerStatus::new(Some(na_config), None, vec![], mpsc::unbounded_channel().0);
+        Ipv6ServerState::new(Some(na_config), None, vec![], mpsc::unbounded_channel().0);
 
     let groups = vec![LanPrefixGroupConfig {
         group_id: "default".into(),
@@ -69,7 +69,7 @@ fn reply_params() -> Ipv6LanReplyParams {
     }
 }
 
-fn run(status: &mut Ipv6ServerStatus, msg: &v6::Message) -> Dhcpv6Result {
+fn run(status: &mut Ipv6ServerState, msg: &v6::Message) -> Dhcpv6Result {
     let mut buf = Vec::new();
     msg.encode(&mut Encoder::new(&mut buf)).unwrap();
     process_dhcpv6_msg(

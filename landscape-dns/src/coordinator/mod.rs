@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use landscape_common::system::config::CacheRuntimeConfig;
+use landscape_common::system::config::DnsCacheRuntimeConfig;
 use landscape_core::geo_cache::SiteMatcherRegistry;
 
 use crate::resolve::cache::CacheHandle;
@@ -40,7 +40,7 @@ impl DnsCoordinator {
         &self.server
     }
 
-    pub async fn apply_cache_config(&self, cache_runtime: CacheRuntimeConfig) {
+    pub async fn apply_cache_config(&self, cache_runtime: DnsCacheRuntimeConfig) {
         let rebuild_cache = CacheHandle::needs_rebuild(&self.server.cache_config(), &cache_runtime);
         self.server.update_runtime_config(cache_runtime);
         self.server.renew_runtime_config(rebuild_cache).await;
